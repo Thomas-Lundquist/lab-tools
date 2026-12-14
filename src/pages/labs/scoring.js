@@ -39,6 +39,52 @@
 export const round2 = x => Math.round((x + Number.EPSILON) * 100) / 100
 export const fmt = x => String(round2(x))
 
+// Granite School District's secondary (9-12) proficiency-based grading
+// scale, for the Scoring tab's pre-push grade breakdown — a letter is never
+// written anywhere, just a quick sanity check of where students land before
+// pushing their Term score to Canvas. Ascending by threshold; `gradeLetter`
+// picks the highest bracket a score qualifies for.
+const GRADE_SCALE = [
+  { grade: 'F', min: 0 },
+  { grade: 'D-', min: 1.00 },
+  { grade: 'D', min: 1.33 },
+  { grade: 'D+', min: 1.66 },
+  { grade: 'C-', min: 2.00 },
+  { grade: 'C', min: 2.17 },
+  { grade: 'C+', min: 2.34 },
+  { grade: 'B-', min: 2.50 },
+  { grade: 'B', min: 2.67 },
+  { grade: 'B+', min: 2.84 },
+  { grade: 'A-', min: 3.00 },
+  { grade: 'A', min: 3.51 },
+]
+// Display order, best first.
+export const GRADE_LETTERS = [...GRADE_SCALE].reverse().map(g => g.grade)
+
+export function gradeLetter(value) {
+  if (value == null) return null
+  let letter = GRADE_SCALE[0].grade
+  for (const { grade, min } of GRADE_SCALE) {
+    if (value >= min) letter = grade
+    else break
+  }
+  return letter
+}
+
+// results: scoreTermGroup()/scoreGroup() output. Counts how many students
+// land in each letter grade; `noScore` is students with no Term score yet
+// (left out of the letter counts, not folded into F).
+export function gradeBreakdown(results) {
+  const counts = Object.fromEntries(GRADE_LETTERS.map(g => [g, 0]))
+  let noScore = 0
+  for (const r of results) {
+    const letter = gradeLetter(r.value)
+    if (letter == null) noScore++
+    else counts[letter]++
+  }
+  return { counts, noScore, total: results.length }
+}
+
 // A lab's professionalism assignment has "professionalism" in its name, but
 // so do the unit/term score assignments this tool (the Scoring tab)
 // creates — e.g. "Safety and Sanitation Professionalism (Unit Score)". Those

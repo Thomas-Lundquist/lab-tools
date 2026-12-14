@@ -20,7 +20,7 @@ import { getModules } from '../../api/modules.js'
 import { getCourseSetup, getLabs, getTerms, saveTerm, deleteTerm } from '../../storage/setup.js'
 import { getRollups, recordPush, recordPushRevert } from '../../storage/rollups.js'
 import { mapLimit } from '../../utils/mapLimit.js'
-import { scoreGroup, scoreTermGroup, journalGapGroup, columnText, fmt, isProfessionalismAssignment, isScoreAssignment } from './scoring.js'
+import { scoreGroup, scoreTermGroup, journalGapGroup, columnText, fmt, isProfessionalismAssignment, isScoreAssignment, gradeBreakdown, GRADE_LETTERS } from './scoring.js'
 import { planPush, groupStatus, planPushRevert, runPush, runPushRevert, postedAfterPush } from './rollupPush.js'
 
 // Scoring tab: a Term score is a flat average of every lab in the Term's
@@ -47,6 +47,10 @@ export default function ScoringPanel({ courseId, courseName, loadingCourse, acti
   const [modules, setModules]           = useState([])
   const [entries, setEntries]           = useState([])
   const [terms, setTerms]               = useState([])
+  // Lifted up (rather than owned by TermsEditor) so its trigger button can sit
+  // next to the "Terms" heading instead of buried below the whole list, where
+  // it was hard to find.
+  const [termsEditorOpen, setTermsEditorOpen] = useState(terms.length === 0)
   const [courseSetup, setCourseSetup]   = useState(null)
   const [rollups, setRollups]           = useState({})
   const [loading, setLoading]           = useState(false)
@@ -241,8 +245,13 @@ export default function ScoringPanel({ courseId, courseName, loadingCourse, acti
 
       <div className="space-y-3">
         <RollupLevel level="Term" groups={termGroups} rollupSettings={rollupSettings} {...shared}
-          empty="Add a Term below and choose its Modules. Its score averages those Modules' present/graded labs." />
-        <TermsEditor courseId={courseId} terms={terms} setTerms={setTerms} modules={modules} />
+          empty="Add a Term below and choose its Modules. Its score averages those Modules' present/graded labs."
+          headerAction={
+            <Button variant="secondary" size="sm" icon={termsEditorOpen ? X : Pencil} onClick={() => setTermsEditorOpen(o => !o)}>
+              {termsEditorOpen ? 'Done editing Terms' : 'Edit Terms'}
+            </Button>
+          } />
+        <TermsEditor courseId={courseId} terms={terms} setTerms={setTerms} modules={modules} open={termsEditorOpen} />
       </div>
     </div>
   )
@@ -261,7 +270,7 @@ function statusText(st) {
   return `Out of date (${st.count})`
 }
 
-function RollupLevel({ level, groups, empty, students, submissionsByStudent, findAssignment, rollupSettings, ...rest }) {
+function RollupLevel({ level, groups, empty, students, submissionsByStudent, findAssignment, rollupSettings, headerAction, ...rest }) {
   const [activeKey, setActiveKey] = useState(null)
 
   const computed = useMemo(() => groups.map(g => {
@@ -275,7 +284,10 @@ function RollupLevel({ level, groups, empty, students, submissionsByStudent, fin
 
   return (
     <section className="space-y-3">
-      <h2 className="text-base font-semibold text-[var(--color-text-body)]">{level}s</h2>
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-base font-semibold text-[var(--color-text-body)]">{level}s</h2>
+        {headerAction}
+      </div>
       {computed.length === 0 ? (
         <p className="text-sm text-[var(--color-text-muted)]">{empty}</p>
       ) : (
@@ -445,6 +457,10 @@ function GroupDetail({ level, group, students, sections, submissionsByStudent, r
   const visibleRows = sectionFilter ? rows.filter(x => x.student.sectionId === sectionFilter) : rows
   const sectionOptions = sections.filter(s => s.studentIds.length && (!coveredIds.size || coveredIds.has(s.id))).map(s => ({ value: s.id, label: s.name }))
   const scoredCount = rows.filter(x => x.r.value != null).length
+  // Where students land on the district's letter scale — a pre-push sanity
+  // check, nothing here is ever written to Canvas. Respects the Period filter,
+  // same students the table above is showing.
+  const breakdown = gradeBreakdown(visibleRows.map(x => x.r))
   // An unresolved absence: a lab counted as a 0 (not excused, not a makeup
   // yet — see scoring.js's `absent`). Not a push blocker, just a nudge to
   // check whether a makeup is still owed before the zero gets locked in and
@@ -710,6 +726,22 @@ function GroupDetail({ level, group, students, sections, submissionsByStudent, r
         </table>
       </div>
 
+      <div className="border border-[var(--color-border)] rounded-[var(--radius-card)] p-3 space-y-2">
+        <p className="text-xs font-medium text-[var(--color-text-muted)]">
+          Grade breakdown (GSD 9&ndash;12 scale) &mdash; {scoredCount} of {visibleRows.length} scored
+        </p>
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+          {GRADE_LETTERS.map(g => (
+            <span key={g} className="text-[var(--color-text-body)]">
+              <strong>{g}</strong> <span className="text-[var(--color-text-muted)]">{breakdown.counts[g]}</span>
+            </span>
+          ))}
+          {breakdown.noScore > 0 && (
+            <span className="text-[var(--color-text-muted)]">No score yet: {breakdown.noScore}</span>
+          )}
+        </div>
+      </div>
+
       {pushing && (
         <Modal
           title={`Push to "${title}"`}
@@ -800,9 +832,11 @@ function PushPreview({ pushing, target, title, unresolvedCount = 0, journalGapCo
 
 // ---- Terms: which Modules each Term rolls up (moved here from Course Settings) ----
 
-function TermsEditor({ courseId, terms, setTerms, modules }) {
+// `open` is owned by ScoringPanel (its trigger button lives in the "Terms"
+// heading, via RollupLevel's headerAction) — this just renders the editor
+// Card when open.
+function TermsEditor({ courseId, terms, setTerms, modules, open }) {
   const toast = useToast()
-  const [open, setOpen] = useState(terms.length === 0)
   const [newName, setNewName] = useState('')
 
   async function add() {
@@ -826,51 +860,45 @@ function TermsEditor({ courseId, terms, setTerms, modules }) {
   // A Module in two Terms would count its labs in both.
   const termCount = id => terms.filter(t => t.moduleIds.includes(id)).length
 
+  if (!open) return null
   return (
-    <div>
-      <Button variant="ghost" size="sm" icon={open ? X : Pencil} onClick={() => setOpen(o => !o)}>
-        {open ? 'Done editing Terms' : 'Edit Terms'}
-      </Button>
-      {open && (
-        <Card className="mt-2 space-y-4">
-          <p className="text-xs text-[var(--color-text-muted)]">
-            Choose the Modules in each Term. Changing a Term doesn&rsquo;t touch Canvas until you push its score.
-          </p>
-          {terms.map(term => (
-            <div key={term.id} className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-medium text-[var(--color-text-body)]">{term.name}</span>
-                <button onClick={() => remove(term)} aria-label={`Delete ${term.name}`} className="text-[var(--color-text-muted)] hover:text-[var(--color-error)]">
-                  <X size={14} />
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {modules.map(mod => {
-                  const included = term.moduleIds.includes(mod.id)
-                  const elsewhere = !included && termCount(mod.id) > 0
-                  return (
-                    <button key={mod.id} onClick={() => toggleModule(term, mod.id)} aria-pressed={included}
-                      title={elsewhere ? 'Already in another Term' : undefined}
-                      className={`px-2.5 py-1 rounded-full border text-xs transition-colors ${included
-                        ? 'border-[var(--color-text-body)] text-[var(--color-text-body)] font-medium'
-                        : elsewhere ? 'border-[var(--color-border-subtle)] text-[var(--color-text-muted)] opacity-60'
-                          : 'border-[var(--color-border)] text-[var(--color-text-muted)]'}`}>
-                      {included ? '✓ ' : ''}{mod.name}
-                    </button>
-                  )
-                })}
-                {modules.length === 0 && <p className="text-xs text-[var(--color-text-muted)]">No Modules in this course.</p>}
-              </div>
-            </div>
-          ))}
-          <div className="flex gap-2">
-            <TextField value={newName} onChange={setNewName} placeholder="Term 1" className="max-w-xs" aria-label="New Term name"
-              onKeyDown={e => e.key === 'Enter' && add()} />
-            <Button variant="secondary" size="sm" onClick={add}>Add Term</Button>
+    <Card className="space-y-4">
+      <p className="text-xs text-[var(--color-text-muted)]">
+        Choose the Modules in each Term. Changing a Term doesn&rsquo;t touch Canvas until you push its score.
+      </p>
+      {terms.map(term => (
+        <div key={term.id} className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-medium text-[var(--color-text-body)]">{term.name}</span>
+            <button onClick={() => remove(term)} aria-label={`Delete ${term.name}`} className="text-[var(--color-text-muted)] hover:text-[var(--color-error)]">
+              <X size={14} />
+            </button>
           </div>
-        </Card>
-      )}
-    </div>
+          <div className="flex flex-wrap gap-2">
+            {modules.map(mod => {
+              const included = term.moduleIds.includes(mod.id)
+              const elsewhere = !included && termCount(mod.id) > 0
+              return (
+                <button key={mod.id} onClick={() => toggleModule(term, mod.id)} aria-pressed={included}
+                  title={elsewhere ? 'Already in another Term' : undefined}
+                  className={`px-2.5 py-1 rounded-full border text-xs transition-colors ${included
+                    ? 'border-[var(--color-text-body)] text-[var(--color-text-body)] font-medium'
+                    : elsewhere ? 'border-[var(--color-border-subtle)] text-[var(--color-text-muted)] opacity-60'
+                      : 'border-[var(--color-border)] text-[var(--color-text-muted)]'}`}>
+                  {included ? '✓ ' : ''}{mod.name}
+                </button>
+              )
+            })}
+            {modules.length === 0 && <p className="text-xs text-[var(--color-text-muted)]">No Modules in this course.</p>}
+          </div>
+        </div>
+      ))}
+      <div className="flex gap-2">
+        <TextField value={newName} onChange={setNewName} placeholder="Term 1" className="max-w-xs" aria-label="New Term name"
+          onKeyDown={e => e.key === 'Enter' && add()} />
+        <Button variant="secondary" size="sm" onClick={add}>Add Term</Button>
+      </div>
+    </Card>
   )
 }
 

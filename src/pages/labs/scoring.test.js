@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { scoreStudent, scoreTermStudent, scoreGroup, scoreTermGroup, labInScope, journalGapCount, journalGradedGaps, scoreFromDeductions, isUnitScore, isProfessionalismAssignment } from './scoring.js'
+import { scoreStudent, scoreTermStudent, scoreGroup, scoreTermGroup, labInScope, journalGapCount, journalGradedGaps, scoreFromDeductions, isUnitScore, isProfessionalismAssignment, gradeLetter, gradeBreakdown, GRADE_LETTERS } from './scoring.js'
 
 // labs: array of { score, points? } — score is a number, null (blank/ungraded),
 // or 'EX' (excused). points defaults to 4 (the common case in the table).
@@ -268,4 +268,50 @@ test('scoreTermGroup keeps an out-of-scope lab out of the insufficient-evidence 
   const submissionsByStudent = { a: { l1: { score: 4, excused: false }, l2: { score: 0, excused: false } } }
   const [result] = scoreTermGroup(students, labs, submissionsByStudent, { thresholdMode: 'percent', thresholdValue: 50 })
   assert.equal(result.insufficientEvidence, true, '1 of 2 in-scope labs absent should cross a 50% threshold')
+})
+
+// --- gradeLetter/gradeBreakdown: GSD's 9-12 proficiency-based scale,
+// a pre-push sanity check only (never written to Canvas) ---
+
+test('gradeLetter matches every bracket at its low edge and comfortably inside it', () => {
+  assert.equal(gradeLetter(0), 'F')
+  assert.equal(gradeLetter(0.99), 'F')
+  assert.equal(gradeLetter(1.00), 'D-')
+  assert.equal(gradeLetter(1.32), 'D-')
+  assert.equal(gradeLetter(1.33), 'D')
+  assert.equal(gradeLetter(1.65), 'D')
+  assert.equal(gradeLetter(1.66), 'D+')
+  assert.equal(gradeLetter(1.99), 'D+')
+  assert.equal(gradeLetter(2.00), 'C-')
+  assert.equal(gradeLetter(2.16), 'C-')
+  assert.equal(gradeLetter(2.17), 'C')
+  assert.equal(gradeLetter(2.33), 'C')
+  assert.equal(gradeLetter(2.34), 'C+')
+  assert.equal(gradeLetter(2.49), 'C+')
+  assert.equal(gradeLetter(2.50), 'B-')
+  assert.equal(gradeLetter(2.66), 'B-')
+  assert.equal(gradeLetter(2.67), 'B')
+  assert.equal(gradeLetter(2.83), 'B')
+  assert.equal(gradeLetter(2.84), 'B+')
+  assert.equal(gradeLetter(2.99), 'B+')
+  assert.equal(gradeLetter(3.00), 'A-')
+  assert.equal(gradeLetter(3.50), 'A-')
+  assert.equal(gradeLetter(3.51), 'A')
+  assert.equal(gradeLetter(4.00), 'A')
+})
+
+test('gradeLetter is null for no score yet', () => {
+  assert.equal(gradeLetter(null), null)
+})
+
+test('gradeBreakdown counts each student once, leaving no-score students out of the letter counts', () => {
+  const results = [{ value: 3.8 }, { value: 3.8 }, { value: 2.1 }, { value: 0.5 }, { value: null }]
+  const b = gradeBreakdown(results)
+  assert.equal(b.counts.A, 2)
+  assert.equal(b.counts['C-'], 1)
+  assert.equal(b.counts.F, 1)
+  assert.equal(b.noScore, 1)
+  assert.equal(b.total, 5)
+  assert.equal(GRADE_LETTERS[0], 'A', 'display order is best first')
+  assert.equal(GRADE_LETTERS[GRADE_LETTERS.length - 1], 'F')
 })
