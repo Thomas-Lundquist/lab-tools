@@ -9,8 +9,9 @@
 //     present/graded lab means an unresolved (unexcused) absence — it is
 //     excluded from the average entirely, the same as a blank or excused lab,
 //     not averaged in as a 0. (A present student's flag-derived score floors
-//     at 1 — see kitchenScoring.js/labGrading.js — so a graded 0 only ever
-//     means absence.)
+//     at the course's configured minimum (Course Settings; default 1, never
+//     allowed to reach 0) — see kitchenScoring.js/labGrading.js — so a graded
+//     0 only ever means absence.)
 //   - A Term's score is a plain average of its own labs' 4-point scores
 //     ((score / pointsPossible) * 4), counting only present/graded labs, after
 //     two course-configurable adjustments:

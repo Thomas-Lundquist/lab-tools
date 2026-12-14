@@ -421,3 +421,11 @@ test('attendanceRequired: expectedProf falls back to 1 for a prior absence with 
   assert.equal(s.held, true)
   assert.ok(s.outside[0].includes('Lab Tools last posted 1'))
 })
+
+test('attendanceRequired: a custom minScore (Course Settings) is posted instead of a hardcoded 1', () => {
+  const s = plan({ present: false }, emptyCanvas(), null, {
+    ids: { ...ids, attendanceRequired: true }, settings: { ...settings, minScore: 2 },
+  })
+  assert.deepEqual(s.ops[0], { target: 'prof', fields: { posted_grade: '2' } })
+  assert.equal(s.score, 2)
+})

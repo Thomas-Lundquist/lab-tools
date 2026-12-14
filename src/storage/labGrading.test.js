@@ -59,6 +59,24 @@ test('deriveSectionScores threads attendanceRequired through to every student', 
   assert.deepEqual(deriveSectionScores(sampleSection(), 4, undefined, true), { s1: 1, s2: 1, s3: 4, s4: 4 })
 })
 
+// --- minScore: the course's configured lowest grade (Course Settings) ---
+
+test('a custom minScore raises a present student\'s floor', () => {
+  assert.equal(deriveStudentScore(sampleSection(), 's1', 4, undefined, false, 2), 2)
+})
+
+test('minScore does not affect a plain (non-attendanceRequired) absence', () => {
+  assert.equal(deriveStudentScore(sampleSection(), 's2', 4, undefined, false, 2), 0)
+})
+
+test('attendanceRequired uses minScore, not a hardcoded 1, for the mandatory absence score', () => {
+  assert.equal(deriveStudentScore(sampleSection(), 's2', 4, undefined, true, 2), 2)
+})
+
+test('deriveSectionScores threads minScore through to every student', () => {
+  assert.deepEqual(deriveSectionScores(sampleSection(), 4, undefined, false, 2), { s1: 2, s2: 0, s3: 4, s4: 4 })
+})
+
 test('exceeded kitchen flows through to the student', () => {
   assert.equal(deriveStudentScore(sampleSection(), 's3'), 4)
 })

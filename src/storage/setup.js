@@ -25,6 +25,7 @@ export const DEFAULT_SETTINGS = {
   // only fed the unwired ScorePanel and were removed; per-course commentLibrary
   // is read once, to seed the global bank.
   maxScore: 4,                  // value a top (perfect) lab posts; caps only the top tier, lower tiers unchanged
+  minScore: 1,                  // lowest grade a present student can post; must stay above 0, or a bad-but-present score reads as an absence (scoring.js)
   sendDeductionReasonsAsComment: false, // post a flag summary with each score
   zeroJournalWhenAbsent: true,
   journalDueOffsetDays: 1,      // Journal due date = lab date + this many days

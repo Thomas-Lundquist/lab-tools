@@ -33,8 +33,9 @@ export function kitchenScore(minorCount, criticalCount) {
 
 // A student's score is their kitchen's score minus their individual penalty in
 // tiers — 1 per Minor individual flag, 2 per Major, the kitchen's own "a Major is
-// about two Minors" weighting (labFlags.js individualPenalty) — never below 1.
+// about two Minors" weighting (labFlags.js individualPenalty) — never below
+// minScore, the course's configured lowest grade (Course Settings; default 1).
 // (Absent is handled separately — see ABSENT_SCORE.)
-export function studentScore(kitchenScoreValue, individualPenaltyTiers) {
-  return Math.max(1, kitchenScoreValue - individualPenaltyTiers)
+export function studentScore(kitchenScoreValue, individualPenaltyTiers, minScore = 1) {
+  return Math.max(minScore, kitchenScoreValue - individualPenaltyTiers)
 }

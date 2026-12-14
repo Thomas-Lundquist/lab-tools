@@ -219,14 +219,17 @@ export function activeSection(state) {
 // to ABSENT_SCORE and never runs through studentScore. `flagsById` is the current
 // (teacher-editable) flag index, so a severity change recomputes old labs.
 // `attendanceRequired` is a lab-level setting (a "Lab Cleaning" lab): an
-// unexcused absence posts the lowest present score (1) instead of 0, since
-// this is the one lab where simply showing up is the whole grade. An excused
-// absence is unaffected — still the neutral 0 shown here (the real Canvas
-// "excused" write happens separately in commitPlan.js).
-export function deriveStudentScore(section, studentId, maxScore = 4, flagsById = FLAG_BY_ID, attendanceRequired = false) {
+// unexcused absence posts the lowest present score (minScore) instead of 0,
+// since this is the one lab where simply showing up is the whole grade. An
+// excused absence is unaffected — still the neutral 0 shown here (the real
+// Canvas "excused" write happens separately in commitPlan.js). `minScore` is
+// the course's configured lowest grade (Course Settings; default 1) — kept
+// above 0 there, so a present student's worst case is never mistaken for an
+// absence the way scoring.js's classifyLabs treats any posted 0.
+export function deriveStudentScore(section, studentId, maxScore = 4, flagsById = FLAG_BY_ID, attendanceRequired = false, minScore = 1) {
   const student = section?.students?.[studentId]
   if (!student) return null
-  if (student.present === false) return (attendanceRequired && !student.excused) ? 1 : ABSENT_SCORE
+  if (student.present === false) return (attendanceRequired && !student.excused) ? minScore : ABSENT_SCORE
   // A pinned score (acceptCanvasScore) bypasses flag/kitchen derivation entirely —
   // but only while no flag has since been added, so a pin left stale by a
   // cross-device sync merge (DECISIONS.md, 2026-11-13) doesn't silently override
@@ -238,7 +241,7 @@ export function deriveStudentScore(section, studentId, maxScore = 4, flagsById =
   if (student.exceeded && indivCount === 0) return 4
   const kitchen = student.kitchen != null ? section?.kitchens?.[student.kitchen] : null
   const { minor, critical } = countKitchenSeverities(kitchen?.flagIds ?? [], flagsById)
-  const tier = studentScore(kitchenScore(minor, critical), individualPenalty(student.flagIds ?? [], flagsById))
+  const tier = studentScore(kitchenScore(minor, critical), individualPenalty(student.flagIds ?? [], flagsById), minScore)
   // A clean result (tier 4) posts the top: the kitchen's "Exceeded" toggle upgrades
   // it to a true 4 (100%), otherwise it posts the configured max (default 4, e.g.
   // 3.6 for a softer A). Any flag that pulls the tier below 4 overrides the toggle
@@ -248,11 +251,11 @@ export function deriveStudentScore(section, studentId, maxScore = 4, flagsById =
 }
 
 // Every student's live score, keyed by studentId. maxScore, the flag index,
-// and attendanceRequired flow through to deriveStudentScore.
-export function deriveSectionScores(section, maxScore = 4, flagsById = FLAG_BY_ID, attendanceRequired = false) {
+// attendanceRequired, and minScore flow through to deriveStudentScore.
+export function deriveSectionScores(section, maxScore = 4, flagsById = FLAG_BY_ID, attendanceRequired = false, minScore = 1) {
   const out = {}
   for (const studentId of Object.keys(section?.students ?? {})) {
-    out[studentId] = deriveStudentScore(section, studentId, maxScore, flagsById, attendanceRequired)
+    out[studentId] = deriveStudentScore(section, studentId, maxScore, flagsById, attendanceRequired, minScore)
   }
   return out
 }

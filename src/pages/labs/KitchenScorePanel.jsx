@@ -309,6 +309,7 @@ export default function KitchenScorePanel({
     return {
       commentsOn: !!courseSetup?.settings?.sendDeductionReasonsAsComment,
       maxScore: courseSetup?.settings?.maxScore ?? 4,
+      minScore: courseSetup?.settings?.minScore ?? 1,
       zeroJournalWhenAbsent: courseSetup?.settings?.zeroJournalWhenAbsent ?? true,
     }
   }
@@ -617,7 +618,8 @@ export default function KitchenScorePanel({
   const draftSectionIds = gradeableSections.filter(s => statuses[s.id] === 'draft').map(s => s.id)
 
   const maxScore = courseSetup?.settings?.maxScore ?? 4
-  const scores = deriveSectionScores(section, maxScore, byId, !!entry.attendanceRequired)
+  const minScore = courseSetup?.settings?.minScore ?? 1
+  const scores = deriveSectionScores(section, maxScore, byId, !!entry.attendanceRequired, minScore)
   const kitchenTone = id => (byId[id]?.severity === 'critical' ? 'critical' : 'minor')
   const presentUnassigned = roster.filter(s => {
     const st = section.students[s.userId]
@@ -672,31 +674,31 @@ export default function KitchenScorePanel({
             {overridesLoading ? (
               <p className="text-sm text-[var(--color-text-muted)]">Loading…</p>
             ) : (
-              <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Period">
-                {gradeableSections.map(s => {
-                  const st = statuses[s.id]
-                  const date = entry?.dates?.[s.id]
-                  const overdue = st !== 'done' && date && date < localToday()
-                  const on = s.id === sectionId
-                  return (
-                    <button key={s.id} type="button" role="radio" aria-checked={on} onClick={() => onSelect(labId, s.id)}
-                      className={`text-left px-3 py-1.5 rounded-[var(--radius-control)] border-2 min-w-[7.5rem] ${on
-                        ? 'border-[var(--color-text-body)] bg-[var(--color-bg-hover)]'
-                        : 'border-[var(--color-border)] hover:bg-[var(--color-bg-hover)]'}`}>
-                      <span className="block text-sm font-medium text-[var(--color-text-body)]">{s.name}</span>
-                      <span className={`block text-xs ${st === 'done' ? 'text-[var(--color-success)]' : overdue ? 'text-[var(--color-warning)]' : 'text-[var(--color-text-muted)]'}`}>
-                        {st === 'done' ? `✓ Committed ${fmtWhen(committedAt[s.id])}`
-                          : st === 'draft' ? '• Unsaved edits'
-                            : date ? `Not started · ${fmtDay(date)}` : 'Not started'}
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-            {draftSectionIds.length >= 2 && (
-              <div className="mt-2">
-                <Button variant="secondary" size="sm" onClick={openBulkPreview}>Commit {draftSectionIds.length} periods…</Button>
+              <div className="flex flex-wrap items-end gap-2">
+                {draftSectionIds.length >= 2 && (
+                  <Button variant="danger" size="sm" onClick={openBulkPreview}>Commit All Periods</Button>
+                )}
+                <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Period">
+                  {gradeableSections.map(s => {
+                    const st = statuses[s.id]
+                    const date = entry?.dates?.[s.id]
+                    const overdue = st !== 'done' && date && date < localToday()
+                    const on = s.id === sectionId
+                    return (
+                      <button key={s.id} type="button" role="radio" aria-checked={on} onClick={() => onSelect(labId, s.id)}
+                        className={`text-left px-3 py-1.5 rounded-[var(--radius-control)] border-2 min-w-[7.5rem] ${on
+                          ? 'border-[var(--color-text-body)] bg-[var(--color-bg-hover)]'
+                          : 'border-[var(--color-border)] hover:bg-[var(--color-bg-hover)]'}`}>
+                        <span className="block text-sm font-medium text-[var(--color-text-body)]">{s.name}</span>
+                        <span className={`block text-xs ${st === 'done' ? 'text-[var(--color-success)]' : overdue ? 'text-[var(--color-warning)]' : 'text-[var(--color-text-muted)]'}`}>
+                          {st === 'done' ? `✓ Committed ${fmtWhen(committedAt[s.id])}`
+                            : st === 'draft' ? '• Unsaved edits'
+                              : date ? `Not started · ${fmtDay(date)}` : 'Not started'}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
             )}
           </div>
@@ -1045,7 +1047,7 @@ function StudentRowBase({ student, section, score, canvas, fullKey = '', homeKit
         </span>
         <span className={`inline-flex items-center justify-center w-10 h-7 shrink-0 rounded-[var(--radius-control)] text-sm font-bold border-2 border-[var(--color-border-strong)] ${
           absent ? 'text-[var(--color-text-muted)]' : 'text-[var(--color-text-body)]'
-        }`}>{absent ? '0' : score}</span>
+        }`}>{score}</span>
         {mismatch && (
           <button
             type="button"

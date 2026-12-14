@@ -49,6 +49,12 @@ test('student score never drops below 1', () => {
   assert.equal(studentScore(2, 5), 1)
 })
 
+test('a custom minScore (Course Settings) sets the floor instead of 1', () => {
+  assert.equal(studentScore(1, 3, 2), 2)
+  assert.equal(studentScore(4, 2, 2), 2)
+  assert.equal(studentScore(3, 0, 2), 3, 'still above the floor, unaffected')
+})
+
 test('absent is a separate zero, outside studentScore', () => {
   assert.equal(ABSENT_SCORE, 0)
 })

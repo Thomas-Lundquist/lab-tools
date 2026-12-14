@@ -119,6 +119,7 @@ export default function CourseSettingsModal({ courseId, courseName, setup, onSet
   // the setting cannot hold a half-typed decimal like "3." — it parses to 3 and
   // blocks the "6". So keep the raw text here and commit a clamped number on blur.
   const [maxScoreInput, setMaxScoreInput]       = useState(String(setup?.settings?.maxScore ?? 4))
+  const [minScoreInput, setMinScoreInput]       = useState(String(setup?.settings?.minScore ?? 1))
 
   useEffect(() => {
     if (!courseId) return
@@ -141,11 +142,14 @@ export default function CourseSettingsModal({ courseId, courseName, setup, onSet
       .finally(() => setLoading(false))
   }, [courseId])
 
-  // Keep the top-score field in step with the saved value — after a commit, and
-  // when the course (hence setup) changes under us.
+  // Keep the top/minimum-score fields in step with the saved value — after a
+  // commit, and when the course (hence setup) changes under us.
   useEffect(() => {
     setMaxScoreInput(String(setup?.settings?.maxScore ?? 4))
   }, [setup?.settings?.maxScore])
+  useEffect(() => {
+    setMinScoreInput(String(setup?.settings?.minScore ?? 1))
+  }, [setup?.settings?.minScore])
 
   async function updateSettings(fieldPatch) {
     const updated = await saveCourseSettings(courseId, fieldPatch)
@@ -191,6 +195,18 @@ export default function CourseSettingsModal({ courseId, courseName, setup, onSet
     const clamped = Number.isFinite(n) ? Math.min(4, Math.max(1, n)) : 4
     updateSettings({ maxScore: clamped })
     setMaxScoreInput(String(clamped))
+  }
+
+  // Clamp to a sane range on blur. Must stay above 0 — scoring.js treats any
+  // posted 0 as an unresolved absence, so a present student's floor can never
+  // reach it — and capped at the course's current top score, so the scale
+  // never inverts.
+  function commitMinScore() {
+    const max = setup?.settings?.maxScore ?? 4
+    const n = parseFloat(minScoreInput)
+    const clamped = Number.isFinite(n) ? Math.min(max, Math.max(0.1, n)) : 1
+    updateSettings({ minScore: clamped })
+    setMinScoreInput(String(clamped))
   }
 
   // Deletes each pairing's Canvas Professionalism assignment one at a time
@@ -428,9 +444,11 @@ export default function CourseSettingsModal({ courseId, courseName, setup, onSet
             </label>
 
             <div>
-              <FieldLabel>Top score</FieldLabel>
+              <FieldLabel>Top and lowest score</FieldLabel>
               <p className="text-xs text-[var(--color-text-muted)] mb-2">
-                The value a perfect lab posts. Lower it (for example to 3.6) to soften a top A. Only the top mark changes; the 3, 2, 1, and absent (0) tiers stay the same.
+                The top value lowers (for example to 3.6) to soften a top A — only that tier changes, the 3, 2, and absent (0) tiers stay the same.
+                The lowest value is the worst a present student can post (flags can never drag them below it); it must stay above 0, since 0 always
+                means absent.
               </p>
               <label className="flex items-center justify-between gap-3 text-sm max-w-xs">
                 <span>Maximum score (out of 4)</span>
@@ -441,6 +459,18 @@ export default function CourseSettingsModal({ courseId, courseName, setup, onSet
                   onChange={setMaxScoreInput}
                   onBlur={commitMaxScore}
                   aria-label="Maximum score out of 4"
+                  className="w-20 text-right"
+                />
+              </label>
+              <label className="flex items-center justify-between gap-3 text-sm max-w-xs mt-2">
+                <span>Minimum score (lowest a present student can post)</span>
+                <TextField
+                  type="text"
+                  inputMode="decimal"
+                  value={minScoreInput}
+                  onChange={setMinScoreInput}
+                  onBlur={commitMinScore}
+                  aria-label="Minimum score for a present student"
                   className="w-20 text-right"
                 />
               </label>

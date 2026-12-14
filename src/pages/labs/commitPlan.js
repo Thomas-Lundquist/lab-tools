@@ -119,12 +119,12 @@ const sameScore = (a, b) => a != null && b != null && Number(a) === Number(b)
 // What Canvas should hold on the professionalism assignment if nobody touched it
 // since Lab Tools' last commit. `posted` (stored at each commit) is exact. Periods
 // committed before it existed fall back to the last committed flags.
-function expectedProf(postedProf, prior, userId, maxScore, byId, attendanceRequired = false) {
+function expectedProf(postedProf, prior, userId, maxScore, byId, attendanceRequired = false, minScore = 1) {
   if (postedProf) return postedProf
   const p = prior?.students?.[userId]
   if (!p) return { score: null, excused: false }
-  if (p.present === false) return p.excused ? { score: null, excused: true } : { score: attendanceRequired ? 1 : 0, excused: false }
-  return { score: deriveStudentScore(prior, userId, maxScore, byId, attendanceRequired), excused: false }
+  if (p.present === false) return p.excused ? { score: null, excused: true } : { score: attendanceRequired ? minScore : 0, excused: false }
+  return { score: deriveStudentScore(prior, userId, maxScore, byId, attendanceRequired, minScore), excused: false }
 }
 
 export function matchesExpected(canvas, exp) {
@@ -147,18 +147,18 @@ const touchesGrade = op => !!op.fields && ('posted_grade' in op.fields || 'excus
  * }
  * @param ids      { courseId, profId, journalId, attendanceRequired }
  *                 attendanceRequired: a "Lab Cleaning"-style lab — an
- *                 unexcused absence posts 1 instead of 0 (excused unaffected)
- * @param settings { commentsOn, maxScore, zeroJournalWhenAbsent }
+ *                 unexcused absence posts minScore instead of 0 (excused unaffected)
+ * @param settings { commentsOn, maxScore, minScore, zeroJournalWhenAbsent }
  * @param posted   { [userId]: { prof: { score, excused } } }: what Lab Tools last
  *                 put on Canvas for each student (storage/labGrading.js), or {}
  * @param overwrite Set of userIds whose Canvas changes the teacher chose to overwrite
  */
 export function planCommit({ roster, section, prior, canvas, ids, settings, byId = FLAG_BY_ID, posted = {}, overwrite = new Set() }) {
-  const { commentsOn = false, maxScore = 4, zeroJournalWhenAbsent = true } = settings
+  const { commentsOn = false, maxScore = 4, minScore = 1, zeroJournalWhenAbsent = true } = settings
   const hasJournal = !!ids.journalId && !!canvas.journal
-  // A "Lab Cleaning"-style lab: an unexcused absence posts the lowest present
-  // score (1) instead of 0, and counts normally in the rollup. Excused is
-  // unaffected — see the 'excused' branch below, untouched by this.
+  // A "Lab Cleaning"-style lab: an unexcused absence posts the course's lowest
+  // grade (minScore) instead of 0, and counts normally in the rollup. Excused
+  // is unaffected — see the 'excused' branch below, untouched by this.
   const attendanceRequired = !!ids.attendanceRequired
   const students = []
 
@@ -178,7 +178,7 @@ export function planCommit({ roster, section, prior, canvas, ids, settings, byId
     }
 
     if (status === 'present') {
-      score = deriveStudentScore(section, userId, maxScore, byId, attendanceRequired)
+      score = deriveStudentScore(section, userId, maxScore, byId, attendanceRequired, minScore)
       const fields = {}
       if (prof.excused) fields.excuse = false
       if (prof.excused || !sameScore(prof.score, score)) fields.posted_grade = String(score)
@@ -191,7 +191,7 @@ export function planCommit({ roster, section, prior, canvas, ids, settings, byId
         if (lock) ops.push({ target: 'lock', action: 'delete', lock })
       }
     } else if (status === 'absent') {
-      score = attendanceRequired ? 1 : 0
+      score = attendanceRequired ? minScore : 0
       const fields = {}
       if (prof.excused) fields.excuse = false
       if (prof.excused || !sameScore(prof.score, score)) fields.posted_grade = String(score)
@@ -217,7 +217,7 @@ export function planCommit({ roster, section, prior, canvas, ids, settings, byId
     // Changed in Canvas since the last commit? Only matters for a write that
     // would replace it: a comment alone never conflicts.
     const outside = []
-    const exp = expectedProf(posted[userId]?.prof, prior, userId, maxScore, byId, attendanceRequired)
+    const exp = expectedProf(posted[userId]?.prof, prior, userId, maxScore, byId, attendanceRequired, minScore)
     if (ops.some(op => op.target === 'prof' && touchesGrade(op)) && !matchesExpected(prof, exp)) {
       outside.push(`Canvas has ${showCanvasScore(prof)}; Lab Tools last posted ${showCanvasScore(exp)}`)
     }
