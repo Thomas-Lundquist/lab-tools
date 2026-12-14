@@ -978,11 +978,15 @@ export default function KitchenScorePanel({
 // (an old/linked assignment Lab Tools never committed): without this, the
 // badge only ever showed the locally-derived score, which for an untouched
 // period defaults to a clean kitchen — not what Canvas actually has.
+// `score` is already the fully-derived expected value (deriveStudentScore) —
+// 0 for a plain absence, the course's minScore for an unexcused absence on a
+// Lab Cleaning lab — so both present and (non-excused) absent compare Canvas
+// against it the same way. Only excused is special: it has no numeric score.
 function canvasMismatch(st, score, canvas) {
   if (!canvas || (!canvas.excused && canvas.score == null)) return null
-  const absent = st.present === false
-  const matches = absent
-    ? (st.excused ? canvas.excused : (!canvas.excused && Number(canvas.score) === 0))
+  const excused = st.present === false && st.excused
+  const matches = excused
+    ? canvas.excused
     : (!canvas.excused && canvas.score != null && Number(canvas.score) === score)
   return matches ? null : (canvas.excused ? 'Excused' : String(canvas.score))
 }
