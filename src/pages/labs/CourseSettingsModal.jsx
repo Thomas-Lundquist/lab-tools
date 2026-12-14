@@ -446,6 +446,44 @@ export default function CourseSettingsModal({ courseId, courseName, setup, onSet
               </label>
             </div>
 
+            <div>
+              <FieldLabel>Term rollup</FieldLabel>
+              <p className="text-xs text-[var(--color-text-muted)] mb-2">
+                A Term score averages a student&rsquo;s present/graded labs. Too many unexcused absences scores the Term a flat 0
+                instead of averaging a thin sample (&ldquo;insufficient evidence&rdquo;); 0 turns this off. Dropping lowest labs
+                never drops the last one remaining.
+              </p>
+              <div className="flex flex-wrap items-center gap-3 text-sm">
+                <span>Insufficient evidence at</span>
+                <TextField
+                  type="number"
+                  value={String(setup.settings.termAbsenceThreshold)}
+                  onChange={v => updateSettings({ termAbsenceThreshold: Math.max(0, parseInt(v, 10) || 0) })}
+                  aria-label="Insufficient-evidence threshold"
+                  className="w-16 text-right"
+                />
+                <Select
+                  value={setup.settings.termAbsenceThresholdMode}
+                  onChange={v => updateSettings({ termAbsenceThresholdMode: v })}
+                  className="w-44"
+                  options={[
+                    { value: 'count', label: 'unexcused absences' },
+                    { value: 'percent', label: '% of labs missed' },
+                  ]}
+                />
+              </div>
+              <label className="flex items-center justify-between gap-3 text-sm max-w-xs mt-2">
+                <span>Labs to drop (lowest-scoring)</span>
+                <TextField
+                  type="number"
+                  value={String(setup.settings.termDropLowest)}
+                  onChange={v => updateSettings({ termDropLowest: Math.max(0, parseInt(v, 10) || 0) })}
+                  aria-label="Number of lowest labs to drop"
+                  className="w-20 text-right"
+                />
+              </label>
+            </div>
+
             <p className="text-xs text-[var(--color-text-muted)]">
               Lab flags and saved comments are shared by every course. Edit them in Settings › Grading.
             </p>

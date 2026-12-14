@@ -1,28 +1,39 @@
-// Unit and Term professionalism scoring. Originally ported from the standalone
+// Term professionalism scoring. Originally ported from the standalone
 // "professionalism-by-unit.html" tool; the rules changed on 2026-11-02 (see
 // DECISIONS.md) once at-home makeups made an absence zero a placeholder rather
-// than a final grade, and again on 2026-11-12 to fix how a Term combines its
-// Units.
+// than a final grade, again on 2026-11-12 to fix how a Term combined its
+// Units, and again on 2026-12-14 to drop Unit-level scoring entirely.
 //
-// Rules:
-//   - A Unit's score is the plain average of its labs' 4-point scores
-//     ((score / pointsPossible) * 4), rounded to 2 decimals. Nothing is
-//     dropped, and there is no automatic zero: an absence already scores 0,
-//     and a makeup replaces it.
-//   - A Term's score is the plain average of its Units' own scores (not a
-//     pooled average of every lab in those Units) — so each Unit counts the
-//     same in a Term regardless of how many labs it has. A Unit's labs run
-//     3-8 deep depending on the course; averaging labs directly let whichever
-//     Unit had the most labs dominate the Term, and made a thin Unit far more
-//     volatile than a deep one. See DECISIONS.md, 2026-11-12.
-//   - Ungraded/unsubmitted labs are "blank": not counted, but noted. A Unit
-//     with no score yet is likewise left out of its Term, and noted.
-//   - Excused labs are not counted, and noted.
+// Rules (2026-12-14):
+//   - Only labs a student was present for count. A score of 0 or less on a
+//     present/graded lab means an unresolved (unexcused) absence — it is
+//     excluded from the average entirely, the same as a blank or excused lab,
+//     not averaged in as a 0. (A present student's flag-derived score floors
+//     at 1 — see kitchenScoring.js/labGrading.js — so a graded 0 only ever
+//     means absence.)
+//   - A Term's score is a plain average of its own labs' 4-point scores
+//     ((score / pointsPossible) * 4), counting only present/graded labs, after
+//     two course-configurable adjustments:
+//       1. Insufficient evidence: if the student's unexcused-absence count (or
+//          percentage of labs offered) meets or exceeds the course's
+//          threshold, the Term score is a flat 0 — there isn't enough
+//          evidence to average, as opposed to a thin, cherry-picked sample.
+//       2. Drop-lowest: the course can configure dropping its N lowest
+//          present/graded labs before averaging. Capped so at least one lab
+//          always remains.
+//   - Ungraded/unsubmitted labs are "blank": not counted, but noted, and never
+//     count toward the insufficient-evidence threshold. Excused labs are the
+//     same. Only unexcused absences count toward that threshold.
+//   - Units (Canvas Modules) no longer have their own score or push — they're
+//     a read-only breakdown in the Scoring tab. See DECISIONS.md, 2026-12-14,
+//     which replaces the 2026-11-12 "Term averages Unit scores" rule.
 //
-// scoreStudent/scoreGroup are generic over "a list of labs with an
-// id/name/pointsPossible and a submission lookup". scoreTermStudent/
-// scoreTermGroup are generic over "a list of Units with a name/labs", built on
-// top of scoreStudent. Nothing here touches Canvas.
+// classifyLabs/scoreStudent/scoreGroup are generic over "a list of labs with
+// an id/name/pointsPossible and a submission lookup" — used for the read-only
+// Unit breakdown (plain average, nothing dropped, no threshold).
+// scoreTermStudent/scoreTermGroup build on classifyLabs with the
+// insufficient-evidence and drop-lowest rules above. Nothing here touches
+// Canvas.
 
 export const round2 = x => Math.round((x + Number.EPSILON) * 100) / 100
 export const fmt = x => String(round2(x))
@@ -65,18 +76,22 @@ export function readSubmission(submission) {
   return { state: 'score', value: submission.score }
 }
 
+// Classifies every lab for one student: which ones feed an average (present,
+// graded, > 0, converted to a 4-point scale) and which don't — blank/excused
+// are noted but otherwise ignored, and a graded 0 or less is a present-but-
+// unresolved absence, counted in `absent` but never in the pool.
 // labs: [{ id, name, pointsPossible }]
 // submissionsByAssignmentId: { [assignmentId]: { score, excused } | undefined } for one student
-export function scoreStudent(submissionsByAssignmentId, labs) {
+export function classifyLabs(submissionsByAssignmentId, labs) {
   const notes = []
   const pool = []
-  let missed = 0
+  let absent = 0
 
   for (const lab of labs) {
     const c = readSubmission(submissionsByAssignmentId[lab.id])
     if (c.state === 'score') {
-      if (c.value <= 0) missed++
-      pool.push(c.value > 0 ? toFour(c.value, lab.pointsPossible) : 0)
+      if (c.value <= 0) absent++
+      else pool.push(toFour(c.value, lab.pointsPossible))
     } else if (c.state === 'blank') {
       notes.push(`${lab.name} is blank and wasn't counted`)
     } else if (c.state === 'excused') {
@@ -84,11 +99,19 @@ export function scoreStudent(submissionsByAssignmentId, labs) {
     }
   }
 
+  return { pool, absent, notes }
+}
+
+// Plain average of a student's present/graded labs — nothing dropped, no
+// threshold. Used for the read-only Unit breakdown; the Term's own score
+// comes from scoreTermStudent below.
+export function scoreStudent(submissionsByAssignmentId, labs) {
+  const { pool, absent, notes } = classifyLabs(submissionsByAssignmentId, labs)
   const counted = pool.length
-  if (counted === 0) return { value: null, missed, counted, notes: ['No lab scores yet', ...notes] }
-  if (missed) notes.unshift(`${missed} of ${plural(counted, 'lab')} scored 0`)
+  if (counted === 0) return { value: null, absent, counted, notes: ['No lab scores yet', ...notes] }
+  if (absent) notes.unshift(`${plural(absent, 'unexcused absence')} not counted`)
   const avg = pool.reduce((a, v) => a + v, 0) / counted
-  return { value: round2(avg), missed, counted, notes }
+  return { value: round2(avg), absent, counted, notes }
 }
 
 // students: [{ userId, ... }]; labs: the group's labs.
@@ -97,34 +120,47 @@ export function scoreGroup(students, labs, submissionsByStudent) {
   return students.map(s => scoreStudent(submissionsByStudent[s.userId] ?? {}, labs))
 }
 
-// unitResults: [{ name, result }], result a scoreStudent() output for one Unit.
-// Each Unit counts once regardless of how many labs fed its own average.
-// `missed` sums every Unit's own missed (0-scored) lab count, so an unresolved
-// absence is still visible at the Term level even though it no longer skews
-// the Term average the way it skews its own Unit.
-export function scoreTermStudent(unitResults) {
-  const notes = []
-  const pool = []
-  let missed = 0
-  for (const { name, result } of unitResults) {
-    missed += result.missed ?? 0
-    if (result.value == null) notes.push(`No score yet in ${name}`)
-    else pool.push(result.value)
+// A Term's own score: present/graded labs only, a flat average across every
+// lab in the Term (not grouped by Unit — DECISIONS.md, 2026-12-14), after:
+//   1. Insufficient evidence — too many unexcused absences (course-configured
+//      threshold, by count or by percent of labs offered) forces a flat 0.
+//   2. Drop-lowest — the course's configured number of lowest present/graded
+//      labs are dropped before averaging, capped so at least one remains.
+// labs: the Term's flat lab list, [{ id, name, pointsPossible }].
+// settings: { thresholdMode: 'count'|'percent', thresholdValue: number, dropLowest: number }
+//   thresholdValue/dropLowest of 0 disables that rule.
+export function scoreTermStudent(submissionsByAssignmentId, labs, settings = {}) {
+  const { thresholdMode = 'count', thresholdValue = 0, dropLowest = 0 } = settings
+  const { pool, absent, notes } = classifyLabs(submissionsByAssignmentId, labs)
+  const totalLabs = labs.length
+
+  const overThreshold = thresholdMode === 'percent'
+    ? thresholdValue > 0 && totalLabs > 0 && (absent / totalLabs) * 100 >= thresholdValue
+    : thresholdValue > 0 && absent >= thresholdValue
+  if (overThreshold) {
+    notes.unshift(`Insufficient evidence: ${plural(absent, 'unexcused absence')}`)
+    return { value: 0, insufficientEvidence: true, absent, counted: 0, droppedCount: 0, notes }
   }
+
   const counted = pool.length
-  if (counted === 0) return { value: null, missed, counted, notes: ['No Unit scores yet', ...notes] }
-  const avg = pool.reduce((a, v) => a + v, 0) / counted
-  return { value: round2(avg), missed, counted, notes }
+  if (counted === 0) {
+    return { value: null, insufficientEvidence: false, absent, counted, droppedCount: 0, notes: ['No lab scores yet', ...notes] }
+  }
+
+  const sorted = [...pool].sort((a, b) => a - b)
+  const dropN = Math.min(Math.max(0, dropLowest), sorted.length - 1)
+  const kept = sorted.slice(dropN)
+  const avg = kept.reduce((a, v) => a + v, 0) / kept.length
+
+  if (dropN > 0) notes.unshift(`${plural(dropN, 'lowest lab')} dropped`)
+  if (absent) notes.unshift(`${plural(absent, 'unexcused absence')} not counted`)
+  return { value: round2(avg), insufficientEvidence: false, absent, counted: kept.length, droppedCount: dropN, notes }
 }
 
-// students: [{ userId, ... }]; units: the Term's Units, each { name, labs }.
+// students: [{ userId, ... }]; labs: the Term's flat lab list.
 // submissionsByStudent: { [userId]: { [assignmentId]: { score, excused } } }
-export function scoreTermGroup(students, units, submissionsByStudent) {
-  return students.map(s => {
-    const subs = submissionsByStudent[s.userId] ?? {}
-    const unitResults = units.map(u => ({ name: u.name, result: scoreStudent(subs, u.labs) }))
-    return scoreTermStudent(unitResults)
-  })
+export function scoreTermGroup(students, labs, submissionsByStudent, settings = {}) {
+  return students.map(s => scoreTermStudent(submissionsByStudent[s.userId] ?? {}, labs, settings))
 }
 
 // A lab's paired journal already has a real grade while its professionalism

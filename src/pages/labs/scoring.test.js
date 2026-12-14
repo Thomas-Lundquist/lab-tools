@@ -2,40 +2,47 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { scoreStudent, scoreTermStudent, journalGapCount, journalGradedGaps, scoreFromDeductions, isUnitScore, isProfessionalismAssignment } from './scoring.js'
 
-// unitScores: array of unit averages (number|null), in Term order.
-function term(unitScores) {
-  const results = unitScores.map((value, i) => ({ name: `Unit ${i + 1}`, result: { value } }))
-  return scoreTermStudent(results).value
-}
-
 // labs: array of { score, points? } — score is a number, null (blank/ungraded),
 // or 'EX' (excused). points defaults to 4 (the common case in the table).
-function score(labs) {
+function labsAndSubs(labs) {
   const defs = labs.map((l, i) => ({ id: `l${i}`, name: `Lab ${i + 1}`, pointsPossible: l.points ?? 4 }))
   const subs = {}
   labs.forEach((l, i) => {
     if (l.score === 'EX') subs[`l${i}`] = { score: null, excused: true }
     else subs[`l${i}`] = { score: l.score, excused: false }
   })
+  return { defs, subs }
+}
+
+function score(labs) {
+  const { defs, subs } = labsAndSubs(labs)
   return scoreStudent(subs, defs).value
 }
 
-// Plain average on a 4-point scale; nothing dropped, no automatic zero (DECISIONS.md, 2026-11-02).
+// Term score with the given rollup settings (defaults: no threshold, no drop).
+function term(labs, settings = {}) {
+  const { defs, subs } = labsAndSubs(labs)
+  return scoreTermStudent(subs, defs, settings)
+}
+
+// Plain average on a 4-point scale; nothing dropped. Only labs a student was
+// present for count (DECISIONS.md, 2026-12-14) — a graded 0 is an unresolved
+// absence, excluded from the average just like a blank or excused lab.
 test('two labs average', () => {
   assert.equal(score([{ score: 4 }, { score: 3 }]), 3.5)
 })
 
-test('a missed lab counts as 0 in the average, not as a unit zero', () => {
-  assert.equal(score([{ score: 4 }, { score: 0 }]), 2)
-  assert.equal(score([{ score: 4 }, { score: 4 }, { score: 0 }, { score: 0 }]), 2)
+test('an unexcused absence (a graded 0) is excluded from the average, not counted as 0', () => {
+  assert.equal(score([{ score: 4 }, { score: 0 }]), 4)
+  assert.equal(score([{ score: 4 }, { score: 4 }, { score: 0 }, { score: 0 }]), 4)
 })
 
-test('the lowest lab is not dropped', () => {
+test('the lowest lab is not dropped at the Unit/plain-average level', () => {
   assert.equal(score([{ score: 4 }, { score: 4 }, { score: 1 }]), 3)
 })
 
-test('a single missed lab is 0', () => {
-  assert.equal(score([{ score: 0 }]), 0)
+test('a single absence leaves no score to average', () => {
+  assert.equal(score([{ score: 0 }]), null)
 })
 
 test('excused and blank labs are not counted', () => {
@@ -54,10 +61,10 @@ test('scaled to 4 points', () => {
   assert.equal(score([{ score: 10, points: 10 }, { score: 5, points: 10 }]), 3)
 })
 
-test('a makeup raises the score in an even step (no cliff)', () => {
+test('a makeup turns an excluded absence into a counted score', () => {
   const before = score([{ score: 4 }, { score: 0 }, { score: 0 }, { score: 4 }])
   const after = score([{ score: 4 }, { score: 3 }, { score: 0 }, { score: 4 }])
-  assert.deepEqual([before, after], [2, 2.75])
+  assert.deepEqual([before, after], [4, 3.67])
 })
 
 test('deductions: no marks is full marks', () => {
@@ -83,20 +90,79 @@ test('deductions: custom step sizes', () => {
   assert.equal(scoreFromDeductions(2, { pointsPerStep: 2, marksPerStep: 1 }), 0)
 })
 
-// A Term averages its Units' own scores, not a pooled average of every lab
-// (DECISIONS.md, 2026-11-12) — so a Unit counts the same whether it had 3
-// labs or 8.
-test('a Term averages Unit scores, not labs — a thin Unit and a deep Unit count the same', () => {
-  // Unit A: 3 labs, one a 0 -> average 2.67. Unit B: 8 labs, all 4s -> average 4.
-  assert.equal(term([2.67, 4]), 3.34)
+// A Term's own score is a flat average of every lab in the Term, not grouped
+// by Unit (DECISIONS.md, 2026-12-14, replacing the 2026-11-12 "average of
+// Units" rule) — present/graded labs only, nothing dropped by default.
+test('a Term is a flat average of its present/graded labs', () => {
+  assert.equal(term([{ score: 4 }, { score: 2 }]).value, 3)
 })
 
-test('a Unit with no score yet is left out of the Term, not counted as 0', () => {
-  assert.equal(term([4, null]), 4)
+test('a blank lab is left out of the Term, not counted as 0', () => {
+  assert.equal(term([{ score: 4 }, { score: null }]).value, 4)
 })
 
-test('a Term with no Unit scores yet has no score', () => {
-  assert.equal(term([null, null]), null)
+test('a Term with no scores yet has no score', () => {
+  assert.equal(term([{ score: null }, { score: 'EX' }]).value, null)
+})
+
+test('an unexcused absence is excluded from the Term average and tracked separately', () => {
+  const r = term([{ score: 4 }, { score: 4 }, { score: 0 }])
+  assert.equal(r.value, 4)
+  assert.equal(r.absent, 1)
+  assert.equal(r.insufficientEvidence, false)
+})
+
+// Insufficient evidence: too many unexcused absences forces a flat 0, no
+// matter how good the few present labs were.
+test('count-mode threshold: crossing it forces a 0', () => {
+  const labs = [{ score: 4 }, { score: 0 }, { score: 0 }, { score: 0 }]
+  const under = term(labs, { thresholdMode: 'count', thresholdValue: 4 })
+  const over = term(labs, { thresholdMode: 'count', thresholdValue: 3 })
+  assert.equal(under.insufficientEvidence, false)
+  assert.equal(under.value, 4)
+  assert.equal(over.insufficientEvidence, true)
+  assert.equal(over.value, 0)
+})
+
+test('percent-mode threshold: crossing the percentage of labs offered forces a 0', () => {
+  const labs = [{ score: 4 }, { score: 4 }, { score: 0 }, { score: 0 }] // 2 of 4 = 50%
+  const under = term(labs, { thresholdMode: 'percent', thresholdValue: 60 })
+  const over = term(labs, { thresholdMode: 'percent', thresholdValue: 50 })
+  assert.equal(under.insufficientEvidence, false)
+  assert.equal(over.insufficientEvidence, true)
+  assert.equal(over.value, 0)
+})
+
+test('a threshold value of 0 disables the insufficient-evidence check', () => {
+  const r = term([{ score: 0 }, { score: 0 }, { score: 0 }], { thresholdMode: 'count', thresholdValue: 0 })
+  assert.equal(r.insufficientEvidence, false)
+})
+
+// Drop-lowest: the course's configured number of lowest present/graded labs
+// are dropped before averaging, capped so at least one always remains.
+test('drop-lowest removes the configured number of lowest labs', () => {
+  const r = term([{ score: 1 }, { score: 2 }, { score: 4 }, { score: 4 }], { dropLowest: 1 })
+  assert.equal(r.value, 3.33) // drops the 1, averages [2, 4, 4]
+  assert.equal(r.droppedCount, 1)
+})
+
+test('drop-lowest never drops the last remaining lab', () => {
+  const r = term([{ score: 2 }], { dropLowest: 5 })
+  assert.equal(r.value, 2)
+  assert.equal(r.droppedCount, 0)
+})
+
+test('drop-lowest of 0 drops nothing', () => {
+  const r = term([{ score: 1 }, { score: 4 }], { dropLowest: 0 })
+  assert.equal(r.value, 2.5)
+  assert.equal(r.droppedCount, 0)
+})
+
+test('insufficient evidence short-circuits before drop-lowest', () => {
+  const r = term([{ score: 4 }, { score: 0 }, { score: 0 }], { thresholdMode: 'count', thresholdValue: 2, dropLowest: 5 })
+  assert.equal(r.insufficientEvidence, true)
+  assert.equal(r.value, 0)
+  assert.equal(r.droppedCount, 0)
 })
 
 // A lab's journal already graded, professionalism still blank: a sign grading

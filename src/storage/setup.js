@@ -30,6 +30,10 @@ export const DEFAULT_SETTINGS = {
   journalDueOffsetDays: 1,      // Journal due date = lab date + this many days
   labCloseDateOffsetDays: 14,   // Journal close date = Journal due date + this many days
   professionalismTemplateId: null, // default template id (see Templates below) deployed into a new Professionalism assignment's description
+  // Term rollup (scoring.js's scoreTermStudent) — DECISIONS.md, 2026-12-14.
+  termAbsenceThresholdMode: 'count', // 'count' | 'percent' of labs offered
+  termAbsenceThreshold: 3,           // unexcused absences (or percent, 0-100) before a Term scores a flat 0; 0 disables the check
+  termDropLowest: 0,                 // lowest-scoring present/graded labs dropped before averaging a Term; 0 disables dropping
 }
 
 const DEFAULT_COURSE = {

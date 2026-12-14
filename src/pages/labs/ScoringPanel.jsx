@@ -16,20 +16,22 @@ import { getAssignments, createAssignment } from '../../api/assignments.js'
 import { getAssignmentSubmissions } from '../../api/submissions.js'
 import { getSections } from '../../api/sections.js'
 import { getEnrollments } from '../../api/enrollments.js'
-import { getModules, ensureModuleItem } from '../../api/modules.js'
+import { getModules } from '../../api/modules.js'
 import { getCourseSetup, getLabs, getTerms, saveTerm, deleteTerm } from '../../storage/setup.js'
 import { getRollups, recordPush, recordPushRevert } from '../../storage/rollups.js'
 import { mapLimit } from '../../utils/mapLimit.js'
 import { scoreGroup, scoreTermGroup, journalGapGroup, columnText, fmt, isProfessionalismAssignment, isScoreAssignment } from './scoring.js'
 import { planPush, groupStatus, planPushRevert, runPush, runPushRevert, postedAfterPush } from './rollupPush.js'
 
-// Scoring tab: Unit scores (each Module's labs) and Term scores (every lab in
-// the Term's Modules), both a plain average with nothing dropped (scoring.js).
-// Each Unit/Term shows whether Canvas is up to date, and pushes the way Commit
-// Period does: a preview of exactly what changes, scores changed in Canvas
-// held unless overwritten, and Revert for the last push (rollupPush.js).
+// Scoring tab: a Term score is a flat average of every lab in the Term's
+// Modules, counting only labs a student was present for, after the course's
+// insufficient-evidence threshold and drop-lowest settings (scoring.js).
+// Units (Modules) are a read-only breakdown only — nothing is computed or
+// pushed at that level any more (DECISIONS.md, 2026-12-14). The Term shows
+// whether Canvas is up to date, and pushes the way Commit Period does: a
+// preview of exactly what changes, scores changed in Canvas held unless
+// overwritten, and Revert for the last push (rollupPush.js).
 
-const UNIT_SUFFIX = 'Professionalism (Unit Score)'
 const TERM_SUFFIX = 'Professionalism (Term Score)'
 const norm = s => (s ?? '').trim().toLowerCase()
 
@@ -151,22 +153,26 @@ export default function ScoringPanel({ courseId, courseName, loadingCourse, acti
 
   const findAssignment = useCallback(title => assignments.find(a => norm(a.name) === norm(title)) ?? null, [assignments])
 
+  // Units (Modules) are a read-only breakdown — no score or push of their
+  // own any more.
   const units = useMemo(() => modules
-    .map(m => ({ key: m.id, name: m.name, moduleId: m.id, labs: labs.filter(l => l.moduleId === m.id), title: `${m.name} ${UNIT_SUFFIX}` }))
+    .map(m => ({ key: m.id, name: m.name, moduleId: m.id, labs: labs.filter(l => l.moduleId === m.id) }))
     .filter(u => u.labs.length > 0),
   [modules, labs])
 
-  // A Term's own score comes from its Units (scoreTermGroup), so each Unit
-  // counts the same in the Term regardless of its lab count (DECISIONS.md,
-  // 2026-11-12). `labs` here is still the flat list for the per-lab columns,
-  // progress chips, and "graded in any period" checks below, which stay
-  // lab-level regardless of how the Term's own score is computed.
+  // A Term's own score is a flat average of every lab in its Modules
+  // (DECISIONS.md, 2026-12-14) — not grouped by Unit.
   const termGroups = useMemo(() => terms.map(t => ({
     key: t.id, name: t.name, moduleId: null,
     labs: labs.filter(l => l.moduleId && t.moduleIds.includes(l.moduleId)),
-    units: units.filter(u => t.moduleIds.includes(u.moduleId)),
     title: `${t.name} ${TERM_SUFFIX}`,
-  })), [terms, labs, units])
+  })), [terms, labs])
+
+  const rollupSettings = useMemo(() => ({
+    thresholdMode: courseSetup?.settings?.termAbsenceThresholdMode ?? 'count',
+    thresholdValue: courseSetup?.settings?.termAbsenceThreshold ?? 0,
+    dropLowest: courseSetup?.settings?.termDropLowest ?? 0,
+  }), [courseSetup?.settings])
 
   function handleAssignmentCreated(created) {
     setAssignments(prev => [...prev, created])
@@ -209,8 +215,9 @@ export default function ScoringPanel({ courseId, courseName, loadingCourse, acti
     <div className="space-y-8">
       <div className="flex items-start justify-between gap-3">
         <p className="text-sm text-[var(--color-text-muted)]">
-          A Unit score is the average of its labs; a Term score is the average of its Units&rsquo; own scores, so each Unit counts
-          the same no matter how many labs it has. Nothing is dropped. Excused labs don&rsquo;t count, and blank ones are noted.
+          A Term score averages a student&rsquo;s present/graded labs across the Term&rsquo;s Modules. Excused and blank labs
+          don&rsquo;t count; an unexcused absence (a lab scored 0) doesn&rsquo;t count either. Too many unexcused absences scores
+          the Term a flat 0 instead, and the course can configure dropping its lowest lab(s) — both in Course Settings.
         </p>
         <Button variant="ghost" size="sm" icon={RefreshCw} onClick={() => setReloadTick(t => t + 1)}>Refresh</Button>
       </div>
@@ -225,12 +232,11 @@ export default function ScoringPanel({ courseId, courseName, loadingCourse, acti
         </Callout>
       )}
 
-      <RollupLevel level="Unit" groups={units} {...shared}
-        empty="Choose a Module for each Professionalism assignment in the Assignments tab. Each Module becomes a Unit here." />
+      <UnitBreakdown units={units} students={students} submissionsByStudent={submissionsByStudent} sections={sections} />
 
       <div className="space-y-3">
-        <RollupLevel level="Term" groups={termGroups} {...shared}
-          empty="Add a Term below and choose its Modules. Its score averages those Units' own scores." />
+        <RollupLevel level="Term" groups={termGroups} rollupSettings={rollupSettings} {...shared}
+          empty="Add a Term below and choose its Modules. Its score averages those Modules' present/graded labs." />
         <TermsEditor courseId={courseId} terms={terms} setTerms={setTerms} modules={modules} />
       </div>
     </div>
@@ -250,15 +256,15 @@ function statusText(st) {
   return `Out of date (${st.count})`
 }
 
-function RollupLevel({ level, groups, empty, students, submissionsByStudent, findAssignment, ...rest }) {
+function RollupLevel({ level, groups, empty, students, submissionsByStudent, findAssignment, rollupSettings, ...rest }) {
   const [activeKey, setActiveKey] = useState(null)
 
   const computed = useMemo(() => groups.map(g => {
-    const results = g.units ? scoreTermGroup(students, g.units, submissionsByStudent) : scoreGroup(students, g.labs, submissionsByStudent)
+    const results = scoreTermGroup(students, g.labs, submissionsByStudent, rollupSettings)
     const target = findAssignment(g.title)
     const canvas = target ? Object.fromEntries(students.map(s => [s.userId, submissionsByStudent[s.userId]?.[target.id]]).filter(([, v]) => v)) : {}
     return { ...g, results, target, canvas, status: groupStatus({ exists: !!target, students, results, canvas }) }
-  }), [groups, students, submissionsByStudent, findAssignment])
+  }), [groups, students, submissionsByStudent, findAssignment, rollupSettings])
 
   const active = computed.find(g => g.key === activeKey) ?? null
 
@@ -296,6 +302,96 @@ function RollupLevel({ level, groups, empty, students, submissionsByStudent, fin
   )
 }
 
+// ---- Units: a read-only breakdown by Module. No score or push of their own
+// any more — just a plain average of each student's present/graded labs in
+// that Module, to help spot which Unit a problem is in (DECISIONS.md,
+// 2026-12-14). ----
+
+function UnitBreakdown({ units, students, submissionsByStudent, sections }) {
+  const [activeKey, setActiveKey] = useState(null)
+  const computed = useMemo(() => units.map(u => ({ ...u, results: scoreGroup(students, u.labs, submissionsByStudent) })), [units, students, submissionsByStudent])
+  const active = computed.find(u => u.key === activeKey) ?? null
+
+  return (
+    <section className="space-y-3">
+      <h2 className="text-base font-semibold text-[var(--color-text-body)]">Units</h2>
+      {computed.length === 0 ? (
+        <p className="text-sm text-[var(--color-text-muted)]">Choose a Module for each Professionalism assignment in the Assignments tab. Each Module becomes a Unit here.</p>
+      ) : (
+        <Card padding="none" className="overflow-hidden">
+          <ul className="divide-y divide-[var(--color-border-subtle)]">
+            {computed.map(u => {
+              const open = u.key === activeKey
+              return (
+                <li key={u.key}>
+                  <button type="button" onClick={() => setActiveKey(open ? null : u.key)} aria-expanded={open}
+                    className="w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-[var(--color-bg-hover)]">
+                    {open ? <ChevronDown size={16} className="shrink-0 text-[var(--color-text-muted)]" /> : <ChevronRight size={16} className="shrink-0 text-[var(--color-text-muted)]" />}
+                    <span className="flex-1 min-w-0 text-sm font-medium text-[var(--color-text-body)] truncate">{u.name}</span>
+                    <span className="text-xs text-[var(--color-text-muted)] whitespace-nowrap">{u.labs.length} lab{u.labs.length === 1 ? '' : 's'}</span>
+                  </button>
+                  {open && (
+                    <div className="px-4 pb-4 pt-1 border-t border-[var(--color-border-subtle)]">
+                      <UnitDetail unit={active} students={students} submissionsByStudent={submissionsByStudent} sections={sections} />
+                    </div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </Card>
+      )}
+    </section>
+  )
+}
+
+function UnitDetail({ unit, students, submissionsByStudent, sections }) {
+  const { labs, results } = unit
+  const progressByLab = useMemo(() => Object.fromEntries(labs.map(l => [l.id, labProgress(l, sections, submissionsByStudent)])), [labs, sections, submissionsByStudent])
+  const coveredIds = new Set(Object.values(progressByLab).flat().map(p => p.id))
+  const rows = students.map((student, i) => ({ student, r: results[i] })).filter(x => !coveredIds.size || coveredIds.has(x.student.sectionId))
+
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-[var(--color-text-muted)]">Read-only — a plain average of present/graded labs in this Unit. Nothing here is pushed to Canvas.</p>
+      <div className="border border-[var(--color-border)] rounded-[var(--radius-card)] overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-[var(--color-border)] text-left text-[var(--color-text-muted)]">
+              <th className="px-3 py-2 font-medium">Student</th>
+              <th className="px-3 py-2 font-medium">Period</th>
+              <th className="px-3 py-2 font-medium text-right bg-[var(--color-bg-hover)]">Unit</th>
+              {labs.map(l => (
+                <th key={l.id} className="px-3 py-2 font-medium text-right whitespace-nowrap max-w-[8rem] truncate" title={l.name}>{l.name}</th>
+              ))}
+              <th className="px-3 py-2 font-medium">Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(({ student, r }) => (
+              <tr key={student.userId} className="border-b border-[var(--color-border-subtle)] last:border-0">
+                <td className="px-3 py-2">{student.userName}</td>
+                <td className="px-3 py-2 whitespace-nowrap">{student.sectionName}</td>
+                <td className="px-3 py-2 text-right font-semibold">{r.value == null ? '' : fmt(r.value)}</td>
+                {labs.map(l => {
+                  const sub = submissionsByStudent[student.userId]?.[l.id]
+                  const has = sub && sub.score != null
+                  return (
+                    <td key={l.id} className={`px-3 py-2 text-right whitespace-nowrap ${has && sub.score <= 0 ? 'text-[var(--color-error)]' : ''}`}>
+                      {has ? sub.score : sub?.excused ? 'EX' : ''}
+                    </td>
+                  )
+                })}
+                <td className="px-3 py-2 text-xs text-[var(--color-text-muted)] min-w-[12rem]">{r.notes.join('. ')}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
 // Which periods have grades on a lab: a period counts once any of its students
 // has a score (or excused). Periods come from the lab's dates when it has them
 // (it was created here), otherwise every period with students.
@@ -326,17 +422,17 @@ function GroupDetail({ level, group, students, sections, submissionsByStudent, r
   const [progress, setProgress] = useState('')
 
   const { results, target, title } = group
-  const kind = level === 'Unit' ? 'unit' : 'term'
+  const kind = 'term'
   const tracked = target ? rollups[target.id] : null
   const lastPush = tracked?.lastPush ?? null
 
   const progressByLab = useMemo(() => Object.fromEntries(group.labs.map(l => [l.id, labProgress(l, sections, submissionsByStudent)])), [group.labs, sections, submissionsByStudent])
-  // A Unit can't be pushed while one of its labs has no grades at all. Labs
+  // A Term can't be pushed while one of its labs has no grades at all. Labs
   // graded in some periods but not others are only a warning: those students'
   // averages just leave that lab out for now.
   const ungraded = group.labs.filter(l => !progressByLab[l.id].some(p => p.graded))
   const partly = group.labs.filter(l => progressByLab[l.id].some(p => p.graded) && progressByLab[l.id].some(p => !p.graded))
-  const blocked = level === 'Unit' && ungraded.length > 0
+  const blocked = ungraded.length > 0
 
   // Only students in the periods these labs cover; the rest have nothing here.
   const coveredIds = new Set(Object.values(progressByLab).flat().map(p => p.id))
@@ -345,10 +441,19 @@ function GroupDetail({ level, group, students, sections, submissionsByStudent, r
   const sectionOptions = sections.filter(s => s.studentIds.length && (!coveredIds.size || coveredIds.has(s.id))).map(s => ({ value: s.id, label: s.name }))
   const scoredCount = rows.filter(x => x.r.value != null).length
   // An unresolved absence: a lab counted as a 0 (not excused, not a makeup
-  // yet — see scoring.js's `missed`). Not a push blocker, just a nudge to
+  // yet — see scoring.js's `absent`). Not a push blocker, just a nudge to
   // check whether a makeup is still owed before the zero gets locked in and
   // shown to the student.
-  const unresolvedRows = rows.filter(x => x.r.missed > 0)
+  // Scored a flat 0 for insufficient evidence (too many unexcused absences —
+  // the course's threshold in Course Settings).
+  const insufficientRows = rows.filter(x => x.r.insufficientEvidence)
+  // Below the insufficient-evidence threshold, but still has an absence to
+  // resolve — kept separate from insufficientRows so the two Callouts don't
+  // double up on the same student.
+  const unresolvedRows = rows.filter(x => x.r.absent > 0 && !x.r.insufficientEvidence)
+  // A course configured dropping its lowest lab(s); this student had at
+  // least one dropped from their average.
+  const droppedRows = rows.filter(x => x.r.droppedCount > 0)
   // A lab's journal already graded, professionalism still blank — grading was
   // simply never finished for that student, not that nothing happened.
   const journalGapCounts = useMemo(() => journalGapGroup(students, group.labs, submissionsByStudent), [students, group.labs, submissionsByStudent])
@@ -391,11 +496,6 @@ function GroupDetail({ level, group, students, sections, submissionsByStudent, r
           ...(groupId ? { assignmentGroupId: groupId } : {}),
         })
         onAssignmentCreated(t)
-        // A Unit score sits in its own Module, next to the labs it averages.
-        if (group.moduleId) {
-          try { await ensureModuleItem(courseId, group.moduleId, t.id) }
-          catch (err) { toast(`Created "${title}", but couldn't add it to the Module: ${err.message}`, 'warning') }
-        }
       }
       // Re-read right before writing, so the plan acts on Canvas as it is now.
       const plan = buildPlan(await readCanvas(t), overwrite)
@@ -504,18 +604,30 @@ function GroupDetail({ level, group, students, sections, submissionsByStudent, r
       </div>
 
       {blocked && (
-        <Callout tone="warning">Not graded in any period yet: {ungraded.map(l => l.name).join(', ')}. Grade every lab in this Unit before pushing it.</Callout>
+        <Callout tone="warning">Not graded in any period yet: {ungraded.map(l => l.name).join(', ')}. Grade every lab in this {level} before pushing it.</Callout>
       )}
       {!blocked && partly.length > 0 && (
         <p className="text-xs text-[var(--color-warning)]">
           {partly.length} lab{partly.length === 1 ? ' isn’t' : 's aren’t'} graded in every period yet. Students in those periods are averaged without {partly.length === 1 ? 'it' : 'them'} for now.
         </p>
       )}
+      {insufficientRows.length > 0 && (
+        <Callout tone="warning">
+          {insufficientRows.length} student{insufficientRows.length === 1 ? '' : 's'} {insufficientRows.length === 1 ? 'scores' : 'score'} a flat 0 for insufficient
+          evidence (too many unexcused absences — the threshold in Course Settings): {insufficientRows.slice(0, 6).map(x => x.student.userName).join(', ')}
+          {insufficientRows.length > 6 ? `, +${insufficientRows.length - 6} more` : ''}.
+        </Callout>
+      )}
       {unresolvedRows.length > 0 && (
         <Callout tone="warning">
           {unresolvedRows.length} student{unresolvedRows.length === 1 ? '' : 's'} still {unresolvedRows.length === 1 ? 'has' : 'have'} an unresolved absence
           (a lab scored 0, not excused) in this {level}. Check whether a makeup is still owed before pushing — a makeup replaces the 0 the moment it's entered.
         </Callout>
+      )}
+      {droppedRows.length > 0 && (
+        <p className="text-xs text-[var(--color-text-muted)]">
+          {droppedRows.length} student{droppedRows.length === 1 ? '' : 's'} {droppedRows.length === 1 ? 'has' : 'have'} their lowest lab(s) dropped per Course Settings.
+        </p>
       )}
       {journalGapRows.length > 0 && (
         <Callout tone="warning">
@@ -606,8 +718,8 @@ function GroupDetail({ level, group, students, sections, submissionsByStudent, r
             </Button>
           </>}
         >
-          <PushPreview pushing={pushing} target={target} title={title} group={group}
-            unresolvedCount={unresolvedRows.length} journalGapCount={journalGapRows.length}
+          <PushPreview pushing={pushing} target={target} title={title}
+            unresolvedCount={unresolvedRows.length} journalGapCount={journalGapRows.length} insufficientCount={insufficientRows.length}
             onToggle={id => toggle([id])} onToggleAll={on => toggle(pushing.plan.students.filter(r => r.outside.length).map(r => r.userId), on)} />
           {busy && progress && <p className="text-xs text-[var(--color-text-muted)] mt-2">{progress}</p>}
         </Modal>
@@ -645,7 +757,7 @@ function GroupDetail({ level, group, students, sections, submissionsByStudent, r
   )
 }
 
-function PushPreview({ pushing, target, title, group, unresolvedCount = 0, journalGapCount = 0, onToggle, onToggleAll }) {
+function PushPreview({ pushing, target, title, unresolvedCount = 0, journalGapCount = 0, insufficientCount = 0, onToggle, onToggleAll }) {
   if (pushing.error) return <p className="text-sm text-[var(--color-error)]">Couldn&rsquo;t read Canvas to build the preview: {pushing.error}</p>
   if (!pushing.plan) return <p className="flex items-center gap-2 text-sm text-[var(--color-text-secondary)]"><Loader size={14} className="animate-spin" />Checking Canvas…</p>
   const { students, summary } = pushing.plan
@@ -654,11 +766,12 @@ function PushPreview({ pushing, target, title, group, unresolvedCount = 0, journ
     <div className="space-y-3 text-sm text-[var(--color-text-secondary)]">
       {!target && (
         <p className="text-[var(--color-text-body)]">
-          Creates &ldquo;{title}&rdquo; (4 points) in the Professionalism group{group.moduleId ? ' and this Unit’s Module' : ''} first.
+          Creates &ldquo;{title}&rdquo; (4 points) in the Professionalism group first.
         </p>
       )}
-      {(unresolvedCount > 0 || journalGapCount > 0) && (
+      {(unresolvedCount > 0 || journalGapCount > 0 || insufficientCount > 0) && (
         <p className="text-[var(--color-warning)]">
+          {insufficientCount > 0 && <>{insufficientCount} student{insufficientCount === 1 ? '' : 's'} {insufficientCount === 1 ? 'scores' : 'score'} a flat 0 for insufficient evidence. </>}
           {unresolvedCount > 0 && <>{unresolvedCount} student{unresolvedCount === 1 ? '' : 's'} still {unresolvedCount === 1 ? 'has' : 'have'} an unresolved absence here. </>}
           {journalGapCount > 0 && <>{journalGapCount} student{journalGapCount === 1 ? '' : 's'} {journalGapCount === 1 ? 'has' : 'have'} a graded journal but no professionalism score yet.</>}
         </p>
