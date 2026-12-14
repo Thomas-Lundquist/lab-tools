@@ -142,10 +142,15 @@ export default function ScoringPanel({ courseId, courseName, loadingCourse, acti
   // be rolled up and are called out instead.
   const entryByAssignment = useMemo(() => Object.fromEntries(entries.map(e => [e.professionalismAssignmentId, e])), [entries])
   const labs = useMemo(() => assignments
-    .filter(a => a.published && isProfessionalismAssignment(a.name))
+    .filter(a => a.published && isProfessionalismAssignment(a.name) && !entryByAssignment[a.id]?.excludeFromRollup)
     .map(a => ({
       id: a.id, name: a.name, pointsPossible: a.pointsPossible, entry: entryByAssignment[a.id] ?? null,
       moduleId: entryByAssignment[a.id]?.moduleId ?? null, journalAssignmentId: entryByAssignment[a.id]?.journalAssignmentId ?? null,
+      // Canvas's own scope for this assignment — which day-type/section a lab
+      // was actually assigned to, so a Term can keep it out of a student it
+      // was never given (scoring.js's labInScope). getAssignments' default
+      // include already fetches both; no extra request needed here.
+      onlyVisibleToOverrides: a.onlyVisibleToOverrides, overrides: a.overrides,
     })),
   [assignments, entryByAssignment])
   const unassignedLabs = labs.filter(l => !l.moduleId || !modules.some(m => m.id === l.moduleId))

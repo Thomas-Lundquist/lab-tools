@@ -27,6 +27,8 @@ export default function EditLabModal({ entry, assignment, assignments, modules, 
   const [title, setTitle]       = useState(assignment?.name ?? entry.name)
   const [moduleId, setModuleId] = useState(entry.moduleId ?? '')
   const [journalId, setJournalId] = useState(entry.journalAssignmentId ?? STANDALONE)
+  const [excludeFromRollup, setExcludeFromRollup] = useState(entry.excludeFromRollup ?? false)
+  const [attendanceRequired, setAttendanceRequired] = useState(entry.attendanceRequired ?? false)
   // The scope this assignment is already in, inferred from Canvas — captured
   // once so a later re-render (e.g. a toast) doesn't reset the comparison
   // handleSave uses to decide whether scope actually changed.
@@ -129,7 +131,10 @@ export default function EditLabModal({ entry, assignment, assignments, modules, 
         }
       }
 
-      await saveLab({ id: entry.id, name: trimmedTitle, moduleId: moduleId || null, journalAssignmentId: newJournalId, dates, closeDates })
+      await saveLab({
+        id: entry.id, name: trimmedTitle, moduleId: moduleId || null, journalAssignmentId: newJournalId, dates, closeDates,
+        excludeFromRollup, attendanceRequired,
+      })
 
       toast(
         journalSkipped
@@ -190,6 +195,24 @@ export default function EditLabModal({ entry, assignment, assignments, modules, 
               : 'Attaching copies each covered period’s known lab date to the journal as a due date.'}
           </p>
         </div>
+
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-0.5" checked={excludeFromRollup} onChange={e => setExcludeFromRollup(e.target.checked)} />
+          <span>
+            <span className="block text-[var(--color-text-body)]">Exclude from Unit/Term rollup</span>
+            <span className="block text-xs text-[var(--color-text-muted)]">Still graded normally — just never counted toward a Unit or Term average.</span>
+          </span>
+        </label>
+
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-0.5" checked={attendanceRequired} onChange={e => setAttendanceRequired(e.target.checked)} />
+          <span>
+            <span className="block text-[var(--color-text-body)]">Mandatory attendance (e.g. Lab Cleaning)</span>
+            <span className="block text-xs text-[var(--color-text-muted)]">
+              An unexcused absence posts the lowest score (1) instead of 0, and counts in the rollup like any other grade. An excused absence is unaffected.
+            </span>
+          </span>
+        </label>
       </div>
     </Modal>
   )

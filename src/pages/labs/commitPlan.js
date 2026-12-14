@@ -13,10 +13,13 @@
 //   present  — post the derived score (+ comment). If they were committed as
 //              absent last time, also undo the absence: clear the journal zero
 //              (or un-excuse it) and remove the journal lock.
-//   absent   — professionalism 0, journal 0 (if the course setting is on), and a
-//              single-student lock on the journal so it can't be submitted.
+//   absent   — professionalism 0 (or 1 on a "Lab Cleaning"-style lab,
+//              `ids.attendanceRequired` — see DECISIONS.md), journal 0 (if the
+//              course setting is on), and a single-student lock on the
+//              journal so it can't be submitted.
 //   excused  — Canvas's own "excused" on professionalism and the journal (it
-//              doesn't count against the grade); any old journal lock is removed.
+//              doesn't count against the grade); any old journal lock is
+//              removed — unaffected by attendanceRequired.
 // Absent and excused students never get the kitchen's flag summary — only the
 // teacher's own typed or library comments.
 //
@@ -97,17 +100,31 @@ export function buildSection(roster, prior, profState, standing = null) {
   return { kitchens: prior?.kitchens ?? {}, students, classComment: prior?.classComment ?? '' }
 }
 
+// A section's roster: enrolled students in it, minus any excluded as a
+// duplicate enrollment (Course Settings), sorted the same way everywhere a
+// roster is built from Canvas enrollments.
+// enrollments: every course enrollment, [{ userId, userName, userSortableName }].
+// section: the Canvas section object, { id, studentIds }.
+export function sectionRoster(enrollments, section, excludedStudentIds = []) {
+  const idsIn = new Set(section?.studentIds ?? [])
+  const excluded = new Set(excludedStudentIds)
+  return enrollments
+    .filter(e => idsIn.has(e.userId) && !excluded.has(e.userId))
+    .sort((a, b) => (a.userSortableName ?? '').localeCompare(b.userSortableName ?? ''))
+    .map(e => ({ userId: e.userId, userName: e.userName }))
+}
+
 const sameScore = (a, b) => a != null && b != null && Number(a) === Number(b)
 
 // What Canvas should hold on the professionalism assignment if nobody touched it
 // since Lab Tools' last commit. `posted` (stored at each commit) is exact. Periods
 // committed before it existed fall back to the last committed flags.
-function expectedProf(postedProf, prior, userId, maxScore, byId) {
+function expectedProf(postedProf, prior, userId, maxScore, byId, attendanceRequired = false) {
   if (postedProf) return postedProf
   const p = prior?.students?.[userId]
   if (!p) return { score: null, excused: false }
-  if (p.present === false) return p.excused ? { score: null, excused: true } : { score: 0, excused: false }
-  return { score: deriveStudentScore(prior, userId, maxScore, byId), excused: false }
+  if (p.present === false) return p.excused ? { score: null, excused: true } : { score: attendanceRequired ? 1 : 0, excused: false }
+  return { score: deriveStudentScore(prior, userId, maxScore, byId, attendanceRequired), excused: false }
 }
 
 export function matchesExpected(canvas, exp) {
@@ -128,7 +145,9 @@ const touchesGrade = op => !!op.fields && ('posted_grade' in op.fields || 'excus
  *   journal: { [userId]: { score, excused } } | null   (null = no journal),
  *   locks:   { [userId]: { id, lockAt } }               (single-student journal overrides)
  * }
- * @param ids      { courseId, profId, journalId }
+ * @param ids      { courseId, profId, journalId, attendanceRequired }
+ *                 attendanceRequired: a "Lab Cleaning"-style lab — an
+ *                 unexcused absence posts 1 instead of 0 (excused unaffected)
  * @param settings { commentsOn, maxScore, zeroJournalWhenAbsent }
  * @param posted   { [userId]: { prof: { score, excused } } }: what Lab Tools last
  *                 put on Canvas for each student (storage/labGrading.js), or {}
@@ -137,6 +156,10 @@ const touchesGrade = op => !!op.fields && ('posted_grade' in op.fields || 'excus
 export function planCommit({ roster, section, prior, canvas, ids, settings, byId = FLAG_BY_ID, posted = {}, overwrite = new Set() }) {
   const { commentsOn = false, maxScore = 4, zeroJournalWhenAbsent = true } = settings
   const hasJournal = !!ids.journalId && !!canvas.journal
+  // A "Lab Cleaning"-style lab: an unexcused absence posts the lowest present
+  // score (1) instead of 0, and counts normally in the rollup. Excused is
+  // unaffected — see the 'excused' branch below, untouched by this.
+  const attendanceRequired = !!ids.attendanceRequired
   const students = []
 
   for (const { userId, userName } of roster) {
@@ -155,7 +178,7 @@ export function planCommit({ roster, section, prior, canvas, ids, settings, byId
     }
 
     if (status === 'present') {
-      score = deriveStudentScore(section, userId, maxScore, byId)
+      score = deriveStudentScore(section, userId, maxScore, byId, attendanceRequired)
       const fields = {}
       if (prof.excused) fields.excuse = false
       if (prof.excused || !sameScore(prof.score, score)) fields.posted_grade = String(score)
@@ -168,11 +191,11 @@ export function planCommit({ roster, section, prior, canvas, ids, settings, byId
         if (lock) ops.push({ target: 'lock', action: 'delete', lock })
       }
     } else if (status === 'absent') {
-      score = 0
+      score = attendanceRequired ? 1 : 0
       const fields = {}
       if (prof.excused) fields.excuse = false
-      if (prof.excused || !sameScore(prof.score, 0)) fields.posted_grade = '0'
-      addComment(fields, buildComment(section, userId, 0, false, byId))
+      if (prof.excused || !sameScore(prof.score, score)) fields.posted_grade = String(score)
+      addComment(fields, buildComment(section, userId, score, false, byId))
       if (Object.keys(fields).length) ops.push({ target: 'prof', fields })
       if (hasJournal) {
         if (zeroJournalWhenAbsent && (journal.excused || !sameScore(journal.score, 0))) {
@@ -194,7 +217,7 @@ export function planCommit({ roster, section, prior, canvas, ids, settings, byId
     // Changed in Canvas since the last commit? Only matters for a write that
     // would replace it: a comment alone never conflicts.
     const outside = []
-    const exp = expectedProf(posted[userId]?.prof, prior, userId, maxScore, byId)
+    const exp = expectedProf(posted[userId]?.prof, prior, userId, maxScore, byId, attendanceRequired)
     if (ops.some(op => op.target === 'prof' && touchesGrade(op)) && !matchesExpected(prof, exp)) {
       outside.push(`Canvas has ${showCanvasScore(prof)}; Lab Tools last posted ${showCanvasScore(exp)}`)
     }
@@ -260,5 +283,49 @@ export function summarize(students) {
     overwriting: count(s => s.overwriting),
     blocked: count(s => s.blocked),
     writes: students.reduce((n, s) => n + s.ops.length, 0),
+  }
+}
+
+// Commits every period of one lab at once ("Commit N periods…" in
+// KitchenScorePanel.jsx), instead of one section at a time. A fan-out over
+// planCommit with a single shared Canvas snapshot — not new per-student
+// logic. Which periods qualify (an unsaved draft) is the caller's decision,
+// not this function's; it plans whatever sections it's given.
+//
+// @param sections [{ sectionId, sectionName, roster, section, prior, posted }]
+//                 one entry per included period
+// @param canvas   one shared snapshot (same shape planCommit expects), reused
+//                 for every section — Canvas returns every student on the
+//                 assignment regardless of section, so one fetch covers all
+// @param ids/settings/byId  shared across every section (one lab = one pair
+//                 of assignments, one course's settings)
+// @param overwriteBySection Map<sectionId, Set<userId>>, one section's worth
+//                 of students to overwrite despite a Canvas change since the
+//                 last commit — defaults to none. Each built entry keeps its
+//                 own `overwrite` Set, so the UI can toggle and replan one
+//                 section (calling planCommit directly) without this function.
+export function planBulkCommit({ sections, canvas, ids, settings, byId = FLAG_BY_ID, overwriteBySection }) {
+  const built = sections.map(({ sectionId, sectionName, roster, section, prior, posted }) => {
+    const overwrite = overwriteBySection?.get(sectionId) ?? new Set()
+    return {
+      sectionId, sectionName, roster, section, prior, posted, overwrite,
+      plan: planCommit({ roster, section, prior, canvas, ids, settings, byId, posted: posted ?? {}, overwrite }),
+    }
+  })
+  return { sections: built, summary: aggregateSummaries(built.map(b => b.plan.summary)) }
+}
+
+// Sums a list of planCommit summaries into one aggregate — scoreCounts merge
+// by key (two sections each with one "4" combine into one count of 2, not
+// two separate entries).
+export function aggregateSummaries(summaries) {
+  const scoreCounts = {}
+  for (const s of summaries) for (const [k, n] of Object.entries(s.scoreCounts)) scoreCounts[k] = (scoreCounts[k] ?? 0) + n
+  const sum = key => summaries.reduce((n, s) => n + s[key], 0)
+  return {
+    total: sum('total'), scoresPosted: sum('scoresPosted'), scoreCounts,
+    comments: sum('comments'), absent: sum('absent'), excused: sum('excused'),
+    returning: sum('returning'), unchanged: sum('unchanged'), held: sum('held'),
+    overwriting: sum('overwriting'), blocked: sum('blocked'), writes: sum('writes'),
   }
 }

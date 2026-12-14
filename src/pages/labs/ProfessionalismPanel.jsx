@@ -287,6 +287,16 @@ function EntryRow({ entry, assignments, modules, courseId, sections, courseSetup
                 {badge.label}{badge.noDayType.length > 0 && ' · A/B day not set'}
               </span>
             )}
+            {entry.excludeFromRollup && (
+              <span className="text-xs px-2 py-0.5 rounded-full bg-[var(--color-bg-hover)] text-[var(--color-text-muted)] whitespace-nowrap">
+                Excluded from rollup
+              </span>
+            )}
+            {entry.attendanceRequired && (
+              <span className="text-xs px-2 py-0.5 rounded-full bg-[var(--color-bg-hover)] text-[var(--color-text-muted)] whitespace-nowrap">
+                Mandatory attendance
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-x-3 gap-y-0.5 flex-wrap text-xs text-[var(--color-text-muted)]">
             {when && <span>{when}</span>}

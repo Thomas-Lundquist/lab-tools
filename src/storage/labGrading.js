@@ -218,10 +218,15 @@ export function activeSection(state) {
 // One student's live score, derived from the stored flags. Absent short-circuits
 // to ABSENT_SCORE and never runs through studentScore. `flagsById` is the current
 // (teacher-editable) flag index, so a severity change recomputes old labs.
-export function deriveStudentScore(section, studentId, maxScore = 4, flagsById = FLAG_BY_ID) {
+// `attendanceRequired` is a lab-level setting (a "Lab Cleaning" lab): an
+// unexcused absence posts the lowest present score (1) instead of 0, since
+// this is the one lab where simply showing up is the whole grade. An excused
+// absence is unaffected — still the neutral 0 shown here (the real Canvas
+// "excused" write happens separately in commitPlan.js).
+export function deriveStudentScore(section, studentId, maxScore = 4, flagsById = FLAG_BY_ID, attendanceRequired = false) {
   const student = section?.students?.[studentId]
   if (!student) return null
-  if (student.present === false) return ABSENT_SCORE
+  if (student.present === false) return (attendanceRequired && !student.excused) ? 1 : ABSENT_SCORE
   // A pinned score (acceptCanvasScore) bypasses flag/kitchen derivation entirely —
   // but only while no flag has since been added, so a pin left stale by a
   // cross-device sync merge (DECISIONS.md, 2026-11-13) doesn't silently override
@@ -242,12 +247,12 @@ export function deriveStudentScore(section, studentId, maxScore = 4, flagsById =
   return tier
 }
 
-// Every student's live score, keyed by studentId. maxScore and the flag index
-// flow through to deriveStudentScore.
-export function deriveSectionScores(section, maxScore = 4, flagsById = FLAG_BY_ID) {
+// Every student's live score, keyed by studentId. maxScore, the flag index,
+// and attendanceRequired flow through to deriveStudentScore.
+export function deriveSectionScores(section, maxScore = 4, flagsById = FLAG_BY_ID, attendanceRequired = false) {
   const out = {}
   for (const studentId of Object.keys(section?.students ?? {})) {
-    out[studentId] = deriveStudentScore(section, studentId, maxScore, flagsById)
+    out[studentId] = deriveStudentScore(section, studentId, maxScore, flagsById, attendanceRequired)
   }
   return out
 }

@@ -92,6 +92,26 @@ export async function runCommit(plan, { courseId, entry, onProgress }) {
   return { failures, record: { at: new Date().toISOString(), students } }
 }
 
+// Runs every included period's plan (commitPlan.js's planBulkCommit) against
+// Canvas, one section after another. Only talks to Canvas — persisting each
+// section's result (commitLabGrading) is the caller's job, same as the
+// single-period doCommit does today, so this stays testable against a
+// stubbed fetch with no localStorage involved.
+//
+// onProgress: ({ sectionIndex, sectionCount, sectionName, done, total }) => void
+export async function runBulkCommit(plan, { courseId, entry, onProgress }) {
+  const results = []
+  for (let i = 0; i < plan.sections.length; i++) {
+    const { sectionId, sectionName, plan: sectionPlan } = plan.sections[i]
+    const { failures, record } = await runCommit(sectionPlan, {
+      courseId, entry,
+      onProgress: (done, total) => onProgress?.({ sectionIndex: i, sectionCount: plan.sections.length, sectionName, done, total }),
+    })
+    results.push({ sectionId, sectionName, plan: sectionPlan, failures, record })
+  }
+  return { results, failures: results.flatMap(r => r.failures.map(f => ({ ...f, sectionId: r.sectionId, sectionName: r.sectionName }))) }
+}
+
 // `skip`: students to leave alone (changed in Canvas since the commit, and the
 // teacher didn't choose Overwrite). Returns them so the caller keeps their state.
 export async function runRevert(record, { courseId, entry, names = {}, onProgress, skip = new Set() }) {

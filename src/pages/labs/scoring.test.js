@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { scoreStudent, scoreTermStudent, journalGapCount, journalGradedGaps, scoreFromDeductions, isUnitScore, isProfessionalismAssignment } from './scoring.js'
+import { scoreStudent, scoreTermStudent, scoreGroup, scoreTermGroup, labInScope, journalGapCount, journalGradedGaps, scoreFromDeductions, isUnitScore, isProfessionalismAssignment } from './scoring.js'
 
 // labs: array of { score, points? } — score is a number, null (blank/ungraded),
 // or 'EX' (excused). points defaults to 4 (the common case in the table).
@@ -209,4 +209,63 @@ test('isProfessionalismAssignment and isUnitScore are mutually exclusive for a u
   const name = 'Safety and Sanitation Professionalism (Unit Score)'
   assert.equal(isProfessionalismAssignment(name), false)
   assert.equal(isUnitScore(name), true)
+})
+
+// --- labInScope: a lab scoped to specific sections/students via Canvas's
+// "only visible to overrides" must not count toward a student it was never
+// assigned (e.g. a B-day-only lab in an A-day student's rollup). ---
+
+test('labInScope: a lab visible to everyone is always in scope', () => {
+  const lab = { onlyVisibleToOverrides: false, overrides: [] }
+  assert.equal(labInScope(lab, { userId: '1', sectionId: 'sB' }), true)
+})
+
+test('labInScope: a section override only covers that section', () => {
+  const lab = { onlyVisibleToOverrides: true, overrides: [{ courseSectionId: 'sB', studentIds: null }] }
+  assert.equal(labInScope(lab, { userId: '1', sectionId: 'sB' }), true)
+  assert.equal(labInScope(lab, { userId: '2', sectionId: 'sA' }), false)
+})
+
+test('labInScope: a student-only override covers just those students', () => {
+  const lab = { onlyVisibleToOverrides: true, overrides: [{ courseSectionId: null, studentIds: ['7'] }] }
+  assert.equal(labInScope(lab, { userId: '7', sectionId: 'sA' }), true)
+  assert.equal(labInScope(lab, { userId: '8', sectionId: 'sA' }), false)
+})
+
+test('labInScope: only visible to overrides but no override at all is out of scope for everyone', () => {
+  const lab = { onlyVisibleToOverrides: true, overrides: [] }
+  assert.equal(labInScope(lab, { userId: '1', sectionId: 'sA' }), false)
+})
+
+// --- scoreGroup/scoreTermGroup: each student is scored only against labs
+// actually in scope for them ---
+
+test('scoreGroup excludes a lab from a student it was never assigned, but counts it for one who was', () => {
+  const students = [{ userId: 'a', sectionId: 'sA' }, { userId: 'b', sectionId: 'sB' }]
+  const labs = [
+    { id: 'all', name: 'All periods', pointsPossible: 4, onlyVisibleToOverrides: false, overrides: [] },
+    { id: 'bOnly', name: 'B-day only', pointsPossible: 4, onlyVisibleToOverrides: true, overrides: [{ courseSectionId: 'sB', studentIds: null }] },
+  ]
+  const submissionsByStudent = {
+    a: { all: { score: 4, excused: false } }, // never assigned bOnly — no submission row at all
+    b: { all: { score: 4, excused: false }, bOnly: { score: 2, excused: false } },
+  }
+  const [ra, rb] = scoreGroup(students, labs, submissionsByStudent)
+  assert.equal(ra.value, 4, 'A-day student: only the all-periods lab counts')
+  assert.equal(ra.notes.some(n => n.includes('B-day only')), false, 'no stray blank note for a lab never assigned')
+  assert.equal(rb.value, 3, 'B-day student: both labs count, averaging to 3')
+})
+
+test('scoreTermGroup keeps an out-of-scope lab out of the insufficient-evidence denominator', () => {
+  const students = [{ userId: 'a', sectionId: 'sA' }]
+  const labs = [
+    { id: 'l1', name: 'Lab 1', pointsPossible: 4, onlyVisibleToOverrides: false, overrides: [] },
+    { id: 'l2', name: 'Lab 2 (absent)', pointsPossible: 4, onlyVisibleToOverrides: false, overrides: [] },
+    { id: 'bOnly', name: 'B-day only', pointsPossible: 4, onlyVisibleToOverrides: true, overrides: [{ courseSectionId: 'sB', studentIds: null }] },
+  ]
+  // 1 of 2 in-scope labs absent = 50%. If the B-day-only lab leaked into the
+  // denominator it would read as 1 of 3 (33%).
+  const submissionsByStudent = { a: { l1: { score: 4, excused: false }, l2: { score: 0, excused: false } } }
+  const [result] = scoreTermGroup(students, labs, submissionsByStudent, { thresholdMode: 'percent', thresholdValue: 50 })
+  assert.equal(result.insufficientEvidence, true, '1 of 2 in-scope labs absent should cross a 50% threshold')
 })

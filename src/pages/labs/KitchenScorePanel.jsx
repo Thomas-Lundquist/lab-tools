@@ -20,7 +20,7 @@ import { getCourseSetup, getLabs, isStandalone, getFlags, getCommentBank } from 
 import { resolveFlags, flagIndex, FLAG_BY_ID } from '../../config/labFlags.js'
 import {
   getLabGrading, getAllLabGrading, saveDraft, commitLabGrading, discardDraft, isUnsavedDraft, revertLabGrading, periodStatus, sameSection,
-  deriveSectionScores, emptySection,
+  deriveSectionScores, emptySection, activeSection,
   toggleKitchenFlag, setKitchenExceeded, setKitchenComment, setClassComment, toggleStudentFlag, setStudentKitchen, setPresent, setStudentComment, setStudentExceeded, toggleStudentLibraryComment,
   acceptCanvasScore, pickTeacherComment,
 } from '../../storage/labGrading.js'
@@ -29,8 +29,8 @@ import { uncommittedPeriods } from './periodStatus.js'
 import { getRotation } from '../../storage/rotation.js'
 import { allBlockIds } from '../rotation/model.js'
 import { navigate } from '../../utils/nav.js'
-import { planCommit, buildSection } from './commitPlan.js'
-import { runCommit, runRevert, planRevert } from './commitRun.js'
+import { planCommit, buildSection, sectionRoster, planBulkCommit, aggregateSummaries } from './commitPlan.js'
+import { runCommit, runRevert, planRevert, runBulkCommit } from './commitRun.js'
 
 // Every lab room has eight kitchens. A lab saved when the count was adjustable
 // may reference more, so the screen shows up to the highest one in use.
@@ -90,6 +90,17 @@ export default function KitchenScorePanel({
   const [reverting, setReverting]     = useState(false) // revert confirm open
   const [saving, setSaving]           = useState(false)
   const [progress, setProgress]       = useState('')
+
+  // --- commit every drafted period of this lab at once ---
+  const [bulkConfirming, setBulkConfirming] = useState(false)
+  // { plan, canvas } | { error } while confirming — plan.sections[i].overwrite
+  // is each section's own overwrite Set, the single source of truth for toggling.
+  const [bulkPreview, setBulkPreview] = useState(null)
+  const [bulkSaving, setBulkSaving]   = useState(false)
+  const [bulkProgress, setBulkProgress] = useState('')
+  // Bumped after a bulk commit so the statuses/due-periods effects (keyed on
+  // the ACTIVE section's `stored`) notice periods other than the open one changed.
+  const [statusTick, setStatusTick]   = useState(0)
 
   const autosaveTimer = useRef(null)
   const autoPicked = useRef(false) // today's lab is picked once per launch, not on every reload
@@ -165,12 +176,7 @@ export default function KitchenScorePanel({
       .then(([enrollments, profSubs, storedState, standingKitchens]) => {
         if (cancelled) return
         const sec = sections.find(s => s.id === sectionId)
-        const idsInSection = new Set(sec?.studentIds ?? [])
-        const excludedIds = new Set(courseSetup?.sections?.[sectionId]?.excludedStudentIds ?? [])
-        const inSection = enrollments
-          .filter(e => idsInSection.has(e.userId) && !excludedIds.has(e.userId))
-          .sort((a, b) => (a.userSortableName ?? '').localeCompare(b.userSortableName ?? ''))
-        const r = inSection.map(e => ({ userId: e.userId, userName: e.userName }))
+        const r = sectionRoster(enrollments, sec, courseSetup?.sections?.[sectionId]?.excludedStudentIds)
         const state = profStateFrom(profSubs)
         setRoster(r)
         setProfScores(Object.fromEntries(profSubs.map(s => [s.userId, s.score])))
@@ -202,10 +208,11 @@ export default function KitchenScorePanel({
       setCommittedAt(Object.fromEntries(Object.entries(lab).map(([sid, st]) => [sid, st?.committedAt ?? null])))
     })
     return () => { cancelled = true }
-  }, [labId, stored])
+  }, [labId, stored, statusTick])
 
   // --- periods from the last week's lab days that still aren't committed ---
-  // Re-checked after every commit, revert, or first edit of a period.
+  // Re-checked after every commit, revert, or first edit of a period —
+  // statusTick covers a bulk commit of periods other than the one open here.
   const draftKey = statuses[sectionId]
   useEffect(() => {
     if (!entries.length) { setDue([]); return }
@@ -216,7 +223,7 @@ export default function KitchenScorePanel({
       .then(pairs => { if (!cancelled) setDue(uncommittedPeriods(recent, Object.fromEntries(pairs), sections, today)) })
       .catch(() => { if (!cancelled) setDue([]) })
     return () => { cancelled = true }
-  }, [entries, sections, stored, draftKey])
+  }, [entries, sections, stored, draftKey, statusTick])
 
   // Every edit goes through here: update state AND debounce-save a draft. Load and
   // Resume call setSection directly, so a draft is only ever written by a real edit.
@@ -293,19 +300,134 @@ export default function KitchenScorePanel({
     }
   }
 
+  // Shared by the single-period and bulk-commit plans — one lab's assignment
+  // ids and this course's grading settings, neither of which vary by section.
+  function commitIds() {
+    return { courseId, profId: entry.professionalismAssignmentId, journalId: entry.journalAssignmentId ?? null, attendanceRequired: !!entry.attendanceRequired }
+  }
+  function commitSettings() {
+    return {
+      commentsOn: !!courseSetup?.settings?.sendDeductionReasonsAsComment,
+      maxScore: courseSetup?.settings?.maxScore ?? 4,
+      zeroJournalWhenAbsent: courseSetup?.settings?.zeroJournalWhenAbsent ?? true,
+    }
+  }
+
   function buildPlan(canvas, overwriteIds = overwrite) {
     return planCommit({
       posted: stored?.posted ?? {},
       overwrite: overwriteIds,
       roster, section, prior: stored?.committed ?? null, canvas,
-      ids: { courseId, profId: entry.professionalismAssignmentId, journalId: entry.journalAssignmentId ?? null },
-      settings: {
-        commentsOn: !!courseSetup?.settings?.sendDeductionReasonsAsComment,
-        maxScore: courseSetup?.settings?.maxScore ?? 4,
-        zeroJournalWhenAbsent: courseSetup?.settings?.zeroJournalWhenAbsent ?? true,
-      },
-      byId,
+      ids: commitIds(), settings: commitSettings(), byId,
     })
+  }
+
+  // --- commit every drafted period of this lab at once ---
+
+  async function openBulkPreview() {
+    setBulkConfirming(true)
+    setBulkPreview(null)
+    try {
+      // This period's own edits may still be sitting in the 600ms autosave
+      // debounce — flush them to storage first, or a just-typed edit could be
+      // silently left out of the bulk plan.
+      if (labId && sectionId) {
+        clearTimeout(autosaveTimer.current)
+        const clean = sameSection(section, stored?.committed ?? null)
+        await (clean ? discardDraft(labId, sectionId) : saveDraft(labId, sectionId, section))
+      }
+      const [enrollments, canvas, lab] = await Promise.all([
+        getEnrollments(courseId),
+        loadCanvasSnapshot(),
+        getAllLabGrading(labId),
+      ])
+      const included = gradeableSections
+        .filter(s => periodStatus(lab[s.id]) === 'draft')
+        .map(s => {
+          const state = lab[s.id]
+          return {
+            sectionId: s.id, sectionName: s.name,
+            roster: sectionRoster(enrollments, s, courseSetup?.sections?.[s.id]?.excludedStudentIds),
+            section: activeSection(state), prior: state?.committed ?? null, posted: state?.posted ?? {},
+          }
+        })
+      const plan = planBulkCommit({ sections: included, canvas, ids: commitIds(), settings: commitSettings(), byId })
+      setBulkPreview({ plan, canvas })
+    } catch (err) {
+      setBulkPreview({ error: err.message })
+    }
+  }
+
+  // Toggles one section's one student, re-planning only that section (the
+  // shared Canvas snapshot and every other section's plan are untouched).
+  function toggleBulkOverwrite(sectionId, userId) {
+    setBulkPreview(prev => {
+      if (!prev?.plan) return prev
+      const sections = prev.plan.sections.map(s => {
+        if (s.sectionId !== sectionId) return s
+        const overwrite = new Set(s.overwrite)
+        if (overwrite.has(userId)) overwrite.delete(userId); else overwrite.add(userId)
+        const plan = planCommit({ roster: s.roster, section: s.section, prior: s.prior, canvas: prev.canvas, ids: commitIds(), settings: commitSettings(), byId, posted: s.posted ?? {}, overwrite })
+        return { ...s, overwrite, plan }
+      })
+      return { ...prev, plan: { sections, summary: aggregateSummaries(sections.map(x => x.plan.summary)) } }
+    })
+  }
+
+  async function doBulkCommit() {
+    clearTimeout(autosaveTimer.current)
+    setBulkSaving(true)
+    try {
+      // Re-read Canvas right before writing, and re-plan every included
+      // section against it — same re-snapshot-before-writing pattern doCommit
+      // already follows for the single-period case.
+      const canvas = await loadCanvasSnapshot()
+      const included = bulkPreview.plan.sections.map(({ sectionId, sectionName, roster, section, prior, posted }) => ({ sectionId, sectionName, roster, section, prior, posted }))
+      const overwriteBySection = new Map(bulkPreview.plan.sections.map(s => [s.sectionId, s.overwrite]))
+      const plan = planBulkCommit({ sections: included, canvas, ids: commitIds(), settings: commitSettings(), byId, overwriteBySection })
+
+      const { results, failures } = await runBulkCommit(plan, {
+        courseId, entry,
+        onProgress: p => setBulkProgress(`Period ${p.sectionIndex + 1} of ${p.sectionCount} (${p.sectionName}): ${p.done} of ${p.total} students saved…`),
+      })
+
+      let activeStored = null
+      for (const r of results) {
+        const failed = new Set(r.failures.map(f => f.userId))
+        const sectionEntry = plan.sections.find(s => s.sectionId === r.sectionId)
+        const posted = Object.fromEntries(r.plan.students.filter(s => s.after && !failed.has(s.userId)).map(s => [s.userId, { prof: s.after }]))
+        const nextStored = await commitLabGrading(labId, r.sectionId, sectionEntry.section, { record: r.record, keepDraft: r.failures.length > 0, posted })
+        if (r.sectionId === sectionId) activeStored = nextStored
+      }
+      if (activeStored) setStored(activeStored)
+      await refreshScores()
+      setStatusTick(t => t + 1)
+      setBulkConfirming(false)
+
+      if (failures.length) {
+        const periodsAffected = new Set(failures.map(f => f.sectionId)).size
+        const names = failures.slice(0, 3).map(f => `${f.userName ?? 'a student'} (${f.sectionName})`).join(', ')
+        toast(`${failures.length} student${failures.length === 1 ? '' : 's'} across ${periodsAffected} period${periodsAffected === 1 ? '' : 's'} didn't save (${names}${failures.length > 3 ? '…' : ''}). Your work is kept per period — commit again to retry. Details: Settings › Testing › Diagnostics`, 'warning')
+      } else {
+        const held = plan.summary.held
+        toast(`Committed ${results.length} period${results.length === 1 ? '' : 's'} for ${entry.name}${held ? `. ${held} student${held === 1 ? '' : 's'} changed in Canvas left as is` : ''}`, 'success')
+      }
+      onChanged?.()
+    } catch (err) {
+      toast(`Could not commit: ${err.message}`, 'error')
+    } finally {
+      setBulkSaving(false)
+      setBulkProgress('')
+    }
+  }
+
+  async function handleBulkCommit() {
+    const n = bulkPreview?.plan?.summary.writes ?? 0
+    const periods = bulkPreview?.plan?.sections.length ?? 0
+    await requirePin(
+      { action: 'commit_lab_periods_bulk', summary: `Commit ${n} change${n === 1 ? '' : 's'} across ${periods} period${periods === 1 ? '' : 's'} for ${entry.name} in ${courseName}`, courseId, courseName },
+      doBulkCommit,
+    )
   }
 
   async function openPreview() {
@@ -444,6 +566,17 @@ export default function KitchenScorePanel({
     )
   }
 
+  // Which sections this lab is actually assigned to (profOverrides, if any),
+  // all of this lab's sections otherwise. Needed both below (the period
+  // picker) and by openBulkPreview above, which is why it's computed here
+  // rather than down in the render body.
+  const overrideSectionIds = profOverrides
+    ? new Set(profOverrides.filter(o => o.courseSectionId).map(o => o.courseSectionId))
+    : null
+  const gradeableSections = overrideSectionIds && overrideSectionIds.size > 0
+    ? sections.filter(s => overrideSectionIds.has(s.id))
+    : sections
+
   // Resolved flag config: the teacher's global list (or the built-in defaults
   // until they edit), split into the pickers' option lists plus an id->flag map
   // for labels/severity. MUST stay above the early returns below — a hook called
@@ -476,16 +609,15 @@ export default function KitchenScorePanel({
     )
   }
 
-  const overrideSectionIds = profOverrides
-    ? new Set(profOverrides.filter(o => o.courseSectionId).map(o => o.courseSectionId))
-    : null
-  const gradeableSections = overrideSectionIds && overrideSectionIds.size > 0
-    ? sections.filter(s => overrideSectionIds.has(s.id))
-    : sections
   const overridesLoading = !!entry && profOverrides === null
+  // Periods with an unsaved draft, ready to include in a bulk commit. At
+  // exactly one, the single Commit Period button below is already equivalent,
+  // so the bulk button stays hidden rather than offering two ways to do the
+  // same thing.
+  const draftSectionIds = gradeableSections.filter(s => statuses[s.id] === 'draft').map(s => s.id)
 
   const maxScore = courseSetup?.settings?.maxScore ?? 4
-  const scores = deriveSectionScores(section, maxScore, byId)
+  const scores = deriveSectionScores(section, maxScore, byId, !!entry.attendanceRequired)
   const kitchenTone = id => (byId[id]?.severity === 'critical' ? 'critical' : 'minor')
   const presentUnassigned = roster.filter(s => {
     const st = section.students[s.userId]
@@ -560,6 +692,11 @@ export default function KitchenScorePanel({
                     </button>
                   )
                 })}
+              </div>
+            )}
+            {draftSectionIds.length >= 2 && (
+              <div className="mt-2">
+                <Button variant="secondary" size="sm" onClick={openBulkPreview}>Commit {draftSectionIds.length} periods…</Button>
               </div>
             )}
           </div>
@@ -769,6 +906,24 @@ export default function KitchenScorePanel({
         >
           <CommitPreview preview={preview} presentUnassigned={presentUnassigned.length} entry={entry} onToggleOverwrite={toggleOverwrite} />
           {saving && progress && <p className="text-xs text-[var(--color-text-muted)] mt-2">{progress}</p>}
+        </Modal>
+      )}
+
+      {bulkConfirming && (
+        <Modal
+          title="Review before committing every period"
+          onClose={() => !bulkSaving && setBulkConfirming(false)}
+          footer={<>
+            <Button variant="secondary" onClick={() => setBulkConfirming(false)} disabled={bulkSaving}>Cancel</Button>
+            <Button onClick={handleBulkCommit} disabled={bulkSaving || !bulkPreview?.plan || bulkPreview.plan.summary.writes === 0}>
+              <span className="flex items-center gap-1.5">{bulkSaving && <Loader size={13} className="animate-spin" />}
+                {bulkPreview?.plan ? `Commit ${bulkPreview.plan.summary.writes} change${bulkPreview.plan.summary.writes === 1 ? '' : 's'} across ${bulkPreview.plan.sections.length} periods` : 'Commit'}
+              </span>
+            </Button>
+          </>}
+        >
+          <BulkCommitPreview bulkPreview={bulkPreview} entry={entry} onToggleOverwrite={toggleBulkOverwrite} />
+          {bulkSaving && bulkProgress && <p className="text-xs text-[var(--color-text-muted)] mt-2">{bulkProgress}</p>}
         </Modal>
       )}
 
@@ -1161,7 +1316,7 @@ function CommitPreview({ preview, presentUnassigned, entry, onToggleOverwrite })
   const changing = students.filter(s => s.ops.length && !s.overwriting)
   const changedInCanvas = students.filter(s => s.outside.length)
   const statusText = s => s.status === 'excused' ? 'Excused (Canvas excused)'
-    : s.status === 'absent' ? `Absent — 0${entry.journalAssignmentId ? ', journal locked' : ''}`
+    : s.status === 'absent' ? `Absent — ${s.score}${entry.journalAssignmentId ? ', journal locked' : ''}`
       : s.returning ? `${s.score} — back from absent (journal reopened)` : String(s.score)
 
   return (
@@ -1217,6 +1372,40 @@ function CommitPreview({ preview, presentUnassigned, entry, onToggleOverwrite })
         </details>
       )}
       {summary.writes > 0 && <p>This changes real grades in Canvas. You can revert this commit afterwards.</p>}
+    </div>
+  )
+}
+
+// The bulk-commit preview: one combined summary, then every included
+// period's own student detail — reusing CommitPreview unmodified per period,
+// so the per-student detail is exactly what the single-period flow shows.
+function BulkCommitPreview({ bulkPreview, entry, onToggleOverwrite }) {
+  if (!bulkPreview) {
+    return <p className="flex items-center gap-2 text-sm text-[var(--color-text-secondary)]"><Loader size={14} className="animate-spin" />Checking Canvas…</p>
+  }
+  if (bulkPreview.error) {
+    return <p className="text-sm text-[var(--color-error)]">Couldn't read Canvas to build the preview: {bulkPreview.error}</p>
+  }
+  const { sections, summary } = bulkPreview.plan
+  return (
+    <div className="space-y-3">
+      <p className="text-sm text-[var(--color-text-body)]">
+        <strong>{summary.writes}</strong> change{summary.writes === 1 ? '' : 's'} across <strong>{sections.length}</strong> period{sections.length === 1 ? '' : 's'}
+        {summary.held > 0 && <>; <strong>{summary.held}</strong> changed in Canvas held unless you choose Overwrite below</>}.
+      </p>
+      {sections.map(({ sectionId, sectionName, roster, section, plan }) => {
+        const presentUnassigned = roster.filter(s => section.students[s.userId]?.present !== false && section.students[s.userId]?.kitchen == null).length
+        return (
+          <details key={sectionId} open={sections.length <= 3} className="border border-[var(--color-border)] rounded-[var(--radius-control)] p-2">
+            <summary className="cursor-pointer text-sm font-medium text-[var(--color-text-body)]">
+              {sectionName} — {plan.summary.writes} change{plan.summary.writes === 1 ? '' : 's'}
+            </summary>
+            <div className="mt-2">
+              <CommitPreview preview={{ plan }} presentUnassigned={presentUnassigned} entry={entry} onToggleOverwrite={id => onToggleOverwrite(sectionId, id)} />
+            </div>
+          </details>
+        )
+      })}
     </div>
   )
 }

@@ -5,8 +5,8 @@ import assert from 'node:assert/strict'
 globalThis.window = { location: { origin: 'https://canvas.test', protocol: 'about:' } }
 globalThis.document = { cookie: '_csrf_token=tok' }
 
-const { planCommit, buildSection, buildComment } = await import('./commitPlan.js')
-const { runCommit, runRevert } = await import('./commitRun.js')
+const { planCommit, buildSection, buildComment, sectionRoster, planBulkCommit, aggregateSummaries } = await import('./commitPlan.js')
+const { runCommit, runRevert, runBulkCommit } = await import('./commitRun.js')
 
 const byId = {
   k1: { id: 'k1', label: 'Floor not swept', scope: 'kitchen', severity: 'minor' },
@@ -304,4 +304,120 @@ test('known edge case: commentsOn + leftover kitchen flags still queue a comment
   const canvas = emptyCanvas({ prof: { 1: { score: 2, excused: false, comments: [] } } })
   const s = plan({ pinnedScore: 2, flagIds: [] }, canvas)
   assert.equal(s.ops[0]?.fields?.text_comment, 'Professionalism: 2/4\nKitchen: Floor not swept')
+})
+
+// --- bulk commit: commit every period of one lab at once ---
+
+test('aggregateSummaries sums fields and merges scoreCounts by key', () => {
+  const a = { total: 2, scoresPosted: 1, scoreCounts: { 4: 1 }, comments: 1, absent: 1, excused: 0, returning: 0, unchanged: 0, held: 0, overwriting: 0, blocked: 0, writes: 2 }
+  const b = { total: 3, scoresPosted: 2, scoreCounts: { 4: 1, 3: 1 }, comments: 0, absent: 0, excused: 1, returning: 1, unchanged: 1, held: 1, overwriting: 0, blocked: 0, writes: 3 }
+  assert.deepEqual(aggregateSummaries([a, b]), {
+    total: 5, scoresPosted: 3, scoreCounts: { 4: 2, 3: 1 },
+    comments: 1, absent: 1, excused: 1, returning: 1, unchanged: 1, held: 1,
+    overwriting: 0, blocked: 0, writes: 5,
+  })
+})
+
+test('sectionRoster filters to the section, excludes duplicates, and sorts by name', () => {
+  const enrollments = [
+    { userId: '3', userName: 'Cy', userSortableName: 'Cy' },
+    { userId: '1', userName: 'Ana', userSortableName: 'Ana' },
+    { userId: '2', userName: 'Bo', userSortableName: 'Bo' },
+  ]
+  const section = { id: 'sA', studentIds: ['1', '2', '3'] }
+  assert.deepEqual(sectionRoster(enrollments, section, ['2']), [{ userId: '1', userName: 'Ana' }, { userId: '3', userName: 'Cy' }])
+})
+
+test('sectionRoster only includes students enrolled in that section', () => {
+  const enrollments = [{ userId: '1', userName: 'Ana', userSortableName: 'Ana' }, { userId: '2', userName: 'Bo', userSortableName: 'Bo' }]
+  const section = { id: 'sA', studentIds: ['1'] }
+  assert.deepEqual(sectionRoster(enrollments, section), [{ userId: '1', userName: 'Ana' }])
+})
+
+test('planBulkCommit plans each section exactly as planCommit would alone', () => {
+  const rosterA = [{ userId: '1', userName: 'Ana' }]
+  const rosterB = [{ userId: '2', userName: 'Bo' }]
+  const sectionA = sectionWith({})
+  const sectionB = { kitchens: {}, students: { 2: { present: false } } }
+  const canvas = emptyCanvas({ prof: { 2: { score: null, excused: false, comments: [] } }, journal: { 2: { score: null, excused: false } } })
+  const bulk = planBulkCommit({
+    sections: [
+      { sectionId: 'sA', sectionName: 'A1', roster: rosterA, section: sectionA, prior: null, posted: {} },
+      { sectionId: 'sB', sectionName: 'B1', roster: rosterB, section: sectionB, prior: null, posted: {} },
+    ],
+    canvas, ids, settings, byId,
+  })
+  const directA = planCommit({ roster: rosterA, section: sectionA, prior: null, canvas, ids, settings, byId, posted: {} })
+  const directB = planCommit({ roster: rosterB, section: sectionB, prior: null, canvas, ids, settings, byId, posted: {} })
+  assert.deepEqual(bulk.sections[0].plan, directA)
+  assert.deepEqual(bulk.sections[1].plan, directB)
+  assert.deepEqual(bulk.summary, aggregateSummaries([directA.summary, directB.summary]))
+})
+
+test('runBulkCommit runs every section, isolates a failure to its own section, and reports progress across the boundary', async () => {
+  stubFetch()
+  const rosterA = [{ userId: '1', userName: 'Ana' }]
+  const rosterB = [{ userId: '2', userName: 'Bo' }]
+  const sectionA = { kitchens: {}, students: { 1: { present: true, flagIds: [] } } }
+  const sectionB = { kitchens: {}, students: { 2: { present: true, flagIds: [] } } }
+  const canvas = { prof: {}, journal: null, locks: {} }
+  const bulkIds = { ...ids, journalId: null }
+  const bulk = planBulkCommit({
+    sections: [
+      { sectionId: 'sA', sectionName: 'A1', roster: rosterA, section: sectionA, prior: null, posted: {} },
+      { sectionId: 'sB', sectionName: 'B1', roster: rosterB, section: sectionB, prior: null, posted: {} },
+    ],
+    canvas, ids: bulkIds, settings, byId,
+  })
+  bulk.sections[0].plan.students[0].ops[0].fields.posted_grade = 'null' // simulate a broken value in section A
+  const progressCalls = []
+  const { results, failures } = await runBulkCommit(bulk, {
+    courseId: '10', entry: { ...entry, journalAssignmentId: null },
+    onProgress: p => progressCalls.push(p),
+  })
+  assert.deepEqual(failures.map(f => `${f.userName}@${f.sectionId}`), ['Ana@sA'])
+  assert.equal(results.find(r => r.sectionId === 'sB').failures.length, 0, 'Bo still saved despite Ana failing')
+  assert.ok(sent.some(x => x.path.endsWith('/submissions/2')), 'section B still sent its write')
+  assert.deepEqual(progressCalls.map(p => [p.sectionIndex, p.sectionCount, p.sectionName]), [[0, 2, 'A1'], [1, 2, 'B1']])
+})
+
+// --- attendanceRequired: "Lab Cleaning"-style mandatory attendance —
+// an unexcused absence posts 1 instead of 0; excused is unaffected ---
+
+test('attendanceRequired: a first-time unexcused absence posts a 1, not a 0', () => {
+  const s = plan({ present: false }, emptyCanvas(), null, { ids: { ...ids, attendanceRequired: true } })
+  assert.deepEqual(s.ops[0], { target: 'prof', fields: { posted_grade: '1' } })
+  assert.equal(s.score, 1)
+})
+
+test('attendanceRequired: recommitting an already-posted 1, zeroed journal, and lock is a no-op', () => {
+  const canvas = emptyCanvas({ prof: { 1: { score: 1, excused: false, comments: [] } }, journal: { 1: { score: 0, excused: false } }, locks: { 1: { id: 'o1', lockAt: 'x' } } })
+  const s = plan({ present: false }, canvas, null, { ids: { ...ids, attendanceRequired: true } })
+  assert.deepEqual(s.ops, [])
+})
+
+test('attendanceRequired: an excused absence is unaffected — still Canvas excused, no numeric score', () => {
+  // Canvas already holds the 1 a prior unexcused-absent commit under
+  // attendanceRequired would have posted, so switching to excused here isn't
+  // also flagged as "changed in Canvas since the last commit".
+  const canvas = emptyCanvas({ prof: { 1: { score: 1, excused: false, comments: [] } }, journal: { 1: { score: 0, excused: false } }, locks: { 1: { id: 'o1' } } })
+  const s = plan({ present: false, excused: true }, canvas, priorWith({ present: false }), { ids: { ...ids, attendanceRequired: true } })
+  assert.deepEqual(s.ops[0], { target: 'prof', fields: { excuse: true } })
+})
+
+test('attendanceRequired: a hand-typed makeup in Canvas is held, not overwritten with the mandatory 1', () => {
+  const canvas = emptyCanvas({ prof: { 1: { score: 3, excused: false, comments: [] } } })
+  const s = plan({ present: false }, canvas, priorWith({ present: false }), {
+    ids: { ...ids, attendanceRequired: true }, posted: { 1: { prof: { score: 1, excused: false } } },
+  })
+  assert.equal(s.held, true)
+  assert.deepEqual(s.ops, [])
+})
+
+test('attendanceRequired: expectedProf falls back to 1 for a prior absence with no posted record', () => {
+  // No explicit `posted` entry for this student — expectedProf infers from `prior` alone.
+  const canvas = emptyCanvas({ prof: { 1: { score: 3, excused: false, comments: [] } } }) // a hand-typed makeup
+  const s = plan({ present: false }, canvas, priorWith({ present: false }), { ids: { ...ids, attendanceRequired: true } })
+  assert.equal(s.held, true)
+  assert.ok(s.outside[0].includes('Lab Tools last posted 1'))
 })

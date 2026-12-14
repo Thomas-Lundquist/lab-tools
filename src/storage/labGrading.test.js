@@ -35,6 +35,30 @@ test('absent student scores 0 regardless of kitchen flags', () => {
   assert.equal(deriveStudentScore(sampleSection(), 's2'), 0)
 })
 
+// --- attendanceRequired: "Lab Cleaning"-style mandatory attendance ---
+
+test('attendanceRequired: an unexcused absence scores 1 instead of 0', () => {
+  assert.equal(deriveStudentScore(sampleSection(), 's2', 4, undefined, true), 1)
+})
+
+test('attendanceRequired: an excused absence is unaffected (stays 0, not 1)', () => {
+  const section = sampleSection()
+  section.students.s2.excused = true
+  assert.equal(deriveStudentScore(section, 's2', 4, undefined, true), 0)
+})
+
+test('attendanceRequired: a present student is unaffected', () => {
+  assert.equal(deriveStudentScore(sampleSection(), 's1', 4, undefined, true), 1)
+})
+
+test('attendanceRequired defaults to off (existing callers are unaffected)', () => {
+  assert.equal(deriveStudentScore(sampleSection(), 's2'), 0)
+})
+
+test('deriveSectionScores threads attendanceRequired through to every student', () => {
+  assert.deepEqual(deriveSectionScores(sampleSection(), 4, undefined, true), { s1: 1, s2: 1, s3: 4, s4: 4 })
+})
+
 test('exceeded kitchen flows through to the student', () => {
   assert.equal(deriveStudentScore(sampleSection(), 's3'), 4)
 })

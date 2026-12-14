@@ -57,6 +57,21 @@ export const isScoreAssignment = name => SCORE_ASSIGNMENT_RE.test(name)
 const toFour = (score, points) => (points && points > 0 ? (score / points) * 4 : score)
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 
+// Whether a lab was actually assigned to this student — a lab scoped to only
+// A-day (or only B-day, or specific students) via Canvas's "only visible to
+// overrides" must not count toward a student it was never given, or it both
+// pollutes their notes and inflates the insufficient-evidence threshold's
+// denominator with labs they could never have attended. A lab visible to
+// everyone (no overrides) is always in scope.
+// lab: { onlyVisibleToOverrides, overrides: [{ courseSectionId, studentIds }] }
+// student: { userId, sectionId }
+export function labInScope(lab, student) {
+  if (!lab.onlyVisibleToOverrides) return true
+  return (lab.overrides ?? []).some(o =>
+    (o.courseSectionId && o.courseSectionId === student.sectionId) ||
+    (o.studentIds && o.studentIds.includes(student.userId)))
+}
+
 // Attendance's deduction scoring: each deduction "mark" is a reason picked
 // for a present student. Marks cost a full step immediately, then another
 // step every `marksPerStep` marks after that (ceil, not floor) — e.g. with
@@ -117,7 +132,7 @@ export function scoreStudent(submissionsByAssignmentId, labs) {
 // students: [{ userId, ... }]; labs: the group's labs.
 // submissionsByStudent: { [userId]: { [assignmentId]: { score, excused } } }
 export function scoreGroup(students, labs, submissionsByStudent) {
-  return students.map(s => scoreStudent(submissionsByStudent[s.userId] ?? {}, labs))
+  return students.map(s => scoreStudent(submissionsByStudent[s.userId] ?? {}, labs.filter(l => labInScope(l, s))))
 }
 
 // A Term's own score: present/graded labs only, a flat average across every
@@ -159,8 +174,11 @@ export function scoreTermStudent(submissionsByAssignmentId, labs, settings = {})
 
 // students: [{ userId, ... }]; labs: the Term's flat lab list.
 // submissionsByStudent: { [userId]: { [assignmentId]: { score, excused } } }
+// Each student is scored only against the labs actually in scope for them
+// (labInScope) — a lab scoped to the other day type never reaches their pool,
+// notes, or the insufficient-evidence denominator.
 export function scoreTermGroup(students, labs, submissionsByStudent, settings = {}) {
-  return students.map(s => scoreTermStudent(submissionsByStudent[s.userId] ?? {}, labs, settings))
+  return students.map(s => scoreTermStudent(submissionsByStudent[s.userId] ?? {}, labs.filter(l => labInScope(l, s)), settings))
 }
 
 // A lab's paired journal already has a real grade while its professionalism
