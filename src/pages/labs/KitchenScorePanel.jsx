@@ -675,9 +675,6 @@ export default function KitchenScorePanel({
               <p className="text-sm text-[var(--color-text-muted)]">Loading…</p>
             ) : (
               <div className="flex flex-wrap items-end gap-2">
-                {draftSectionIds.length >= 2 && (
-                  <Button variant="danger" size="sm" onClick={openBulkPreview}>Commit All Periods</Button>
-                )}
                 <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Period">
                   {gradeableSections.map(s => {
                     const st = statuses[s.id]
@@ -699,6 +696,11 @@ export default function KitchenScorePanel({
                     )
                   })}
                 </div>
+                {draftSectionIds.length >= 2 && (
+                  <div className="ml-auto">
+                    <Button variant="danger" size="sm" onClick={openBulkPreview}>Commit All Periods</Button>
+                  </div>
+                )}
               </div>
             )}
           </div>
