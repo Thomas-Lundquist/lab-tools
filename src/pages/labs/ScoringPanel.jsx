@@ -12,7 +12,7 @@ import Skeleton from '../../components/Skeleton.jsx'
 import ChangedInCanvas from '../../components/ChangedInCanvas.jsx'
 import { useToast } from '../../components/Toast.jsx'
 import { usePinGate } from '../../security/usePinGate.jsx'
-import { getAssignments, createAssignment } from '../../api/assignments.js'
+import { getAssignments, createAssignment, updateAssignment } from '../../api/assignments.js'
 import { getAssignmentSubmissions } from '../../api/submissions.js'
 import { getSections } from '../../api/sections.js'
 import { getEnrollments } from '../../api/enrollments.js'
@@ -187,6 +187,10 @@ export default function ScoringPanel({ courseId, courseName, loadingCourse, acti
     setAssignments(prev => [...prev, created])
   }
 
+  function handleAssignmentRenamed(updated) {
+    setAssignments(prev => prev.map(a => (a.id === updated.id ? updated : a)))
+  }
+
   // Re-read one score assignment's submissions after a push or revert.
   async function refreshAssignment(assignmentId) {
     const subs = await getAssignmentSubmissions(courseId, assignmentId)
@@ -251,7 +255,8 @@ export default function ScoringPanel({ courseId, courseName, loadingCourse, acti
               {termsEditorOpen ? 'Done editing Terms' : 'Edit Terms'}
             </Button>
           } />
-        <TermsEditor courseId={courseId} terms={terms} setTerms={setTerms} modules={modules} open={termsEditorOpen} />
+        <TermsEditor courseId={courseId} terms={terms} setTerms={setTerms} modules={modules} open={termsEditorOpen}
+          findAssignment={findAssignment} onAssignmentRenamed={handleAssignmentRenamed} />
       </div>
     </div>
   )
@@ -835,7 +840,7 @@ function PushPreview({ pushing, target, title, unresolvedCount = 0, journalGapCo
 // `open` is owned by ScoringPanel (its trigger button lives in the "Terms"
 // heading, via RollupLevel's headerAction) — this just renders the editor
 // Card when open.
-function TermsEditor({ courseId, terms, setTerms, modules, open }) {
+function TermsEditor({ courseId, terms, setTerms, modules, open, findAssignment, onAssignmentRenamed }) {
   const toast = useToast()
   const [newName, setNewName] = useState('')
 
@@ -846,6 +851,30 @@ function TermsEditor({ courseId, terms, setTerms, modules, open }) {
     const term = await saveTerm({ courseId, name, moduleIds: [] })
     setTerms(prev => [...prev, term])
     setNewName('')
+  }
+  // Renames the Term itself, and — if its score assignment has already been
+  // pushed — renames that Canvas assignment too (updateAssignment, same as
+  // EditLabModal does for a lab's title), so the existing push history stays
+  // on one assignment instead of the next push silently creating a new one
+  // under the new name and orphaning the old.
+  async function rename(term, name) {
+    if (!name || name === term.name) return
+    if (terms.some(t => t.id !== term.id && norm(t.name) === norm(name))) {
+      toast(`There's already a Term named "${name}".`, 'warning')
+      return
+    }
+    const oldTitle = `${term.name} ${TERM_SUFFIX}`
+    const updated = await saveTerm({ ...term, name })
+    setTerms(prev => prev.map(t => (t.id === updated.id ? updated : t)))
+    const target = findAssignment(oldTitle)
+    if (target) {
+      try {
+        const renamed = await updateAssignment(courseId, target.id, { name: `${name} ${TERM_SUFFIX}` })
+        onAssignmentRenamed?.(renamed)
+      } catch (err) {
+        toast(`Term renamed, but couldn't rename "${oldTitle}" in Canvas: ${err.message}`, 'warning')
+      }
+    }
   }
   async function toggleModule(term, moduleId) {
     const moduleIds = term.moduleIds.includes(moduleId) ? term.moduleIds.filter(id => id !== moduleId) : [...term.moduleIds, moduleId]
@@ -864,34 +893,12 @@ function TermsEditor({ courseId, terms, setTerms, modules, open }) {
   return (
     <Card className="space-y-4">
       <p className="text-xs text-[var(--color-text-muted)]">
-        Choose the Modules in each Term. Changing a Term doesn&rsquo;t touch Canvas until you push its score.
+        Choose the Modules in each Term. Changing a Term doesn&rsquo;t touch Canvas until you push its score. Renaming a Term
+        also renames its score assignment in Canvas, if it&rsquo;s already been pushed.
       </p>
       {terms.map(term => (
-        <div key={term.id} className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-[var(--color-text-body)]">{term.name}</span>
-            <button onClick={() => remove(term)} aria-label={`Delete ${term.name}`} className="text-[var(--color-text-muted)] hover:text-[var(--color-error)]">
-              <X size={14} />
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {modules.map(mod => {
-              const included = term.moduleIds.includes(mod.id)
-              const elsewhere = !included && termCount(mod.id) > 0
-              return (
-                <button key={mod.id} onClick={() => toggleModule(term, mod.id)} aria-pressed={included}
-                  title={elsewhere ? 'Already in another Term' : undefined}
-                  className={`px-2.5 py-1 rounded-full border text-xs transition-colors ${included
-                    ? 'border-[var(--color-text-body)] text-[var(--color-text-body)] font-medium'
-                    : elsewhere ? 'border-[var(--color-border-subtle)] text-[var(--color-text-muted)] opacity-60'
-                      : 'border-[var(--color-border)] text-[var(--color-text-muted)]'}`}>
-                  {included ? '✓ ' : ''}{mod.name}
-                </button>
-              )
-            })}
-            {modules.length === 0 && <p className="text-xs text-[var(--color-text-muted)]">No Modules in this course.</p>}
-          </div>
-        </div>
+        <TermRow key={term.id} term={term} modules={modules} termCount={termCount}
+          onToggleModule={toggleModule} onRemove={remove} onRename={rename} />
       ))}
       <div className="flex gap-2">
         <TextField value={newName} onChange={setNewName} placeholder="Term 1" className="max-w-xs" aria-label="New Term name"
@@ -899,6 +906,50 @@ function TermsEditor({ courseId, terms, setTerms, modules, open }) {
         <Button variant="secondary" size="sm" onClick={add}>Add Term</Button>
       </div>
     </Card>
+  )
+}
+
+// The Term's name field mirrors the local-string-then-commit-on-blur pattern
+// used elsewhere (e.g. Course Settings' top/minimum score) — a half-typed
+// name never gets clobbered by a re-render while the teacher is still typing.
+function TermRow({ term, modules, termCount, onToggleModule, onRemove, onRename }) {
+  const [name, setName] = useState(term.name)
+  useEffect(() => { setName(term.name) }, [term.name])
+
+  function commit() {
+    const trimmed = name.trim()
+    if (!trimmed) { setName(term.name); return }
+    onRename(term, trimmed)
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <TextField value={name} onChange={setName} onBlur={commit}
+          onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }}
+          aria-label={`Term name for ${term.name}`} className="max-w-xs font-medium" />
+        <button onClick={() => onRemove(term)} aria-label={`Delete ${term.name}`} className="text-[var(--color-text-muted)] hover:text-[var(--color-error)]">
+          <X size={14} />
+        </button>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {modules.map(mod => {
+          const included = term.moduleIds.includes(mod.id)
+          const elsewhere = !included && termCount(mod.id) > 0
+          return (
+            <button key={mod.id} onClick={() => onToggleModule(term, mod.id)} aria-pressed={included}
+              title={elsewhere ? 'Already in another Term' : undefined}
+              className={`px-2.5 py-1 rounded-full border text-xs transition-colors ${included
+                ? 'border-[var(--color-text-body)] text-[var(--color-text-body)] font-medium'
+                : elsewhere ? 'border-[var(--color-border-subtle)] text-[var(--color-text-muted)] opacity-60'
+                  : 'border-[var(--color-border)] text-[var(--color-text-muted)]'}`}>
+              {included ? '✓ ' : ''}{mod.name}
+            </button>
+          )
+        })}
+        {modules.length === 0 && <p className="text-xs text-[var(--color-text-muted)]">No Modules in this course.</p>}
+      </div>
+    </div>
   )
 }
 
