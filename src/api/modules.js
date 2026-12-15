@@ -1,8 +1,11 @@
 import { canvasGetAll, canvasPost, canvasDelete } from './request.js'
+import { cached } from './sessionCache.js'
 
 export async function getModules(courseId) {
-  const modules = await canvasGetAll(`/api/v1/courses/${courseId}/modules`)
-  return modules.map(mapModule).sort((a, b) => a.position - b.position)
+  return cached(`modules:${courseId}`, async () => {
+    const modules = await canvasGetAll(`/api/v1/courses/${courseId}/modules`)
+    return modules.map(mapModule).sort((a, b) => a.position - b.position)
+  })
 }
 
 // Every item currently in a module. Canvas does not dedupe module items, so a

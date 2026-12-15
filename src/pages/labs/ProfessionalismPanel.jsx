@@ -1145,6 +1145,8 @@ export default function ProfessionalismPanel({ courseId, courseName, loadingCour
   const formOpen = mode ?? (entries.length === 0 ? 'create' : null)
   const standalone = journalId === STANDALONE
   const scopeInScopeCount = sectionsInScope(sections, courseSetup, scope).length
+  const hasADay = sectionsInScope(sections, courseSetup, 'A').length > 0
+  const hasBDay = sectionsInScope(sections, courseSetup, 'B').length > 0
   const journalDueOffset   = courseSetup?.settings?.journalDueOffsetDays ?? 1
   const journalCloseOffset = courseSetup?.settings?.labCloseDateOffsetDays ?? 14
 
@@ -1238,16 +1240,18 @@ export default function ProfessionalismPanel({ courseId, courseName, loadingCour
         </div>
 
         {/* One lab date per day type drives everything. A-day scope hides the B
-            field and vice versa; 'All' shows both, since both day types are in. */}
+            field and vice versa; 'All' shows both — but only for day types that
+            some period is actually tagged with in Course Settings, so a
+            single-day course doesn't get asked for a date it has no use for. */}
         <div>
           <div className="grid sm:grid-cols-2 gap-3 max-w-md">
-            {scope !== 'B' && (
+            {scope !== 'B' && hasADay && (
               <div>
                 <FieldLabel htmlFor="aDate">A day lab date</FieldLabel>
                 <TextField id="aDate" type="date" value={aDate} onChange={setADate} />
               </div>
             )}
-            {scope !== 'A' && (
+            {scope !== 'A' && hasBDay && (
               <div>
                 <FieldLabel htmlFor="bDate">B day lab date</FieldLabel>
                 <TextField id="bDate" type="date" value={bDate} onChange={setBDate} />

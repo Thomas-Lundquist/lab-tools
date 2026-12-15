@@ -1,14 +1,21 @@
 import { canvasGetAll } from './request.js'
+import { cached } from './sessionCache.js'
 
-// Returns active student enrollments for a course.
+// Returns active student enrollments for a course. Cached in-memory per
+// course+type: this is roster data (name/id/section), never grades, and is
+// re-fetched on every period switch by the Grade tab — caching it turns a
+// Canvas round trip into an instant local read for the common case of
+// flipping between periods on the same lab.
 // Foundation for: Group Manager (auto-assign students), At-Risk Dashboard,
 // per-student grading views, messaging features.
 export async function getEnrollments(courseId, type = 'StudentEnrollment') {
-  const enrollments = await canvasGetAll(`/api/v1/courses/${courseId}/enrollments`, {
-    type:  [type],
-    state: ['active'],
+  return cached(`enrollments:${courseId}:${type}`, async () => {
+    const enrollments = await canvasGetAll(`/api/v1/courses/${courseId}/enrollments`, {
+      type:  [type],
+      state: ['active'],
+    })
+    return enrollments.map(mapEnrollment)
   })
-  return enrollments.map(mapEnrollment)
 }
 
 // Returns teacher/TA enrollments — useful for multi-instructor course views.

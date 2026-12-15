@@ -1,11 +1,14 @@
 import { canvasGetAll } from './request.js'
+import { cached } from './sessionCache.js'
 
 // Returns all sections for a course with student counts.
 export async function getSections(courseId) {
-  const sections = await canvasGetAll(`/api/v1/courses/${courseId}/sections`, {
-    include: ['students'],
+  return cached(`sections:${courseId}`, async () => {
+    const sections = await canvasGetAll(`/api/v1/courses/${courseId}/sections`, {
+      include: ['students'],
+    })
+    return sections.map(mapSection)
   })
-  return sections.map(mapSection)
 }
 
 function mapSection(raw) {
