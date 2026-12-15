@@ -509,10 +509,11 @@ function GroupDetail({ level, group, students, sections, submissionsByStudent, r
   // check, nothing here is ever written to Canvas. Respects the Period filter,
   // same students the table above is showing.
   const breakdown = gradeBreakdown(visibleRows.map(x => x.r))
-  // An unresolved absence: a lab counted as a 0 (not excused, not a makeup
-  // yet — see scoring.js's `absent`). Not a push blocker, just a nudge to
-  // check whether a makeup is still owed before the zero gets locked in and
-  // shown to the student.
+  // An unresolved absence: a lab counted as a 0, not excused (scoring.js's
+  // `absent`). Not a push blocker, just a nudge — this 0 only ever changes if
+  // the professionalism score itself is edited (the Lab tab's Absent→Present
+  // recommit, or a hand-typed Canvas edit); grading the paired journal is a
+  // separate assignment entirely and never touches it.
   // Scored a flat 0 for insufficient evidence (too many unexcused absences —
   // the course's threshold in Course Settings).
   const insufficientRows = rows.filter(x => x.r.insufficientEvidence)
@@ -690,7 +691,7 @@ function GroupDetail({ level, group, students, sections, submissionsByStudent, r
       {unresolvedRows.length > 0 && (
         <Callout tone="warning">
           {unresolvedRows.length} student{unresolvedRows.length === 1 ? '' : 's'} still {unresolvedRows.length === 1 ? 'has' : 'have'} an unresolved absence
-          (a lab scored 0, not excused) in this {level}. Check whether a makeup is still owed before pushing — a makeup replaces the 0 the moment it's entered.
+          (a lab scored 0, not excused) in this {level}. This only changes if you edit the professionalism score itself — grading a makeup on the paired journal doesn't touch it.
         </Callout>
       )}
       {droppedRows.length > 0 && (
