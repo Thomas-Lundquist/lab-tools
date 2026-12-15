@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
-import { Loader, Send, Copy, Check, Undo2, ChevronDown, ChevronRight, X, Pencil, RefreshCw } from 'lucide-react'
+import { Loader, Send, Copy, Check, Undo2, ChevronDown, ChevronUp, ChevronRight, X, Pencil, RefreshCw } from 'lucide-react'
 import Card from '../../components/Card.jsx'
 import Button from '../../components/Button.jsx'
 import Callout from '../../components/Callout.jsx'
@@ -430,10 +430,39 @@ function labProgress(lab, sections, submissionsByStudent) {
   }))
 }
 
+// One row's value for a given sortable column — 'name' (last name), 'period',
+// 'term' (the rollup value itself), 'canvas' (what's posted there now), or a
+// lab id (that lab's own Canvas score). Excused and blank cells have no
+// numeric value and always sort last, regardless of direction.
+function sortValue(x, key, target, submissionsByStudent) {
+  if (key === 'name') return x.student.sortName || x.student.userName || ''
+  if (key === 'period') return x.student.sectionName || ''
+  if (key === 'term') return x.r.value
+  const assignmentId = key === 'canvas' ? target?.id : key
+  const sub = assignmentId ? submissionsByStudent[x.student.userId]?.[assignmentId] : null
+  return sub && !sub.excused ? sub.score : null
+}
+
+// Nulls (blank/excused) always sort to the end; otherwise numbers compare
+// numerically and everything else falls back to a locale string compare.
+function compareRows(a, b, key, dir, target, submissionsByStudent) {
+  const va = sortValue(a, key, target, submissionsByStudent)
+  const vb = sortValue(b, key, target, submissionsByStudent)
+  if (va == null && vb == null) return 0
+  if (va == null) return 1
+  if (vb == null) return -1
+  const cmp = typeof va === 'number' && typeof vb === 'number' ? va - vb : String(va).localeCompare(String(vb))
+  return dir === 'asc' ? cmp : -cmp
+}
+
 function GroupDetail({ level, group, students, sections, submissionsByStudent, rollups, setRollups, courseId, courseName, postToSis, groupId, onAssignmentCreated, refreshAssignment }) {
   const toast = useToast()
   const { requirePin } = usePinGate()
   const [sectionFilter, setSectionFilter] = useState('')
+  // Click a column header to sort by it (last name by default, matching the
+  // roster's own order); click again to reverse. `key` is 'name' | 'period' |
+  // 'term' | 'canvas' | a lab id — Notes is free text, not sortable.
+  const [sort, setSort] = useState({ key: 'name', dir: 'asc' })
   const [showCopy, setShowCopy] = useState(false)
   const [withHeader, setWithHeader] = useState(true)
   const [copied, setCopied] = useState(false)
@@ -460,6 +489,20 @@ function GroupDetail({ level, group, students, sections, submissionsByStudent, r
   const coveredIds = new Set(Object.values(progressByLab).flat().map(p => p.id))
   const rows = students.map((student, i) => ({ student, r: results[i] })).filter(x => !coveredIds.size || coveredIds.has(x.student.sectionId))
   const visibleRows = sectionFilter ? rows.filter(x => x.student.sectionId === sectionFilter) : rows
+  const sortedRows = [...visibleRows].sort((a, b) => compareRows(a, b, sort.key, sort.dir, target, submissionsByStudent))
+  function toggleSort(key) {
+    setSort(prev => (prev.key === key ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }))
+  }
+  // A clickable column header, with an arrow when it's the active sort.
+  function sortLabel(key, label) {
+    const active = sort.key === key
+    return (
+      <button type="button" onClick={() => toggleSort(key)} className="inline-flex items-center gap-0.5 hover:text-[var(--color-text-body)]">
+        {label}
+        {active && (sort.dir === 'asc' ? <ChevronUp size={12} /> : <ChevronDown size={12} />)}
+      </button>
+    )
+  }
   const sectionOptions = sections.filter(s => s.studentIds.length && (!coveredIds.size || coveredIds.has(s.id))).map(s => ({ value: s.id, label: s.name }))
   const scoredCount = rows.filter(x => x.r.value != null).length
   // Where students land on the district's letter scale — a pre-push sanity
@@ -693,18 +736,18 @@ function GroupDetail({ level, group, students, sections, submissionsByStudent, r
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-[var(--color-border)] text-left text-[var(--color-text-muted)]">
-              <th className="px-3 py-2 font-medium">Student</th>
-              <th className="px-3 py-2 font-medium">Period</th>
-              <th className="px-3 py-2 font-medium text-right bg-[var(--color-bg-hover)]">{level}</th>
-              <th className="px-3 py-2 font-medium text-right">In Canvas</th>
+              <th className="px-3 py-2 font-medium">{sortLabel('name', 'Student')}</th>
+              <th className="px-3 py-2 font-medium">{sortLabel('period', 'Period')}</th>
+              <th className="px-3 py-2 font-medium text-right bg-[var(--color-bg-hover)]">{sortLabel('term', level)}</th>
+              <th className="px-3 py-2 font-medium text-right">{sortLabel('canvas', 'In Canvas')}</th>
               {group.labs.map(l => (
-                <th key={l.id} className="px-3 py-2 font-medium text-right whitespace-nowrap max-w-[8rem] truncate" title={l.name}>{l.name}</th>
+                <th key={l.id} className="px-3 py-2 font-medium text-right whitespace-nowrap max-w-[8rem] truncate" title={l.name}>{sortLabel(l.id, l.name)}</th>
               ))}
               <th className="px-3 py-2 font-medium">Notes</th>
             </tr>
           </thead>
           <tbody>
-            {visibleRows.map(({ student, r }) => {
+            {sortedRows.map(({ student, r }) => {
               const inCanvas = target ? submissionsByStudent[student.userId]?.[target.id] : null
               const shown = inCanvas ? (inCanvas.excused ? 'EX' : inCanvas.score ?? '') : ''
               const differs = r.value != null && !inCanvas?.excused && (inCanvas?.score == null || Number(inCanvas.score) !== r.value)
