@@ -422,10 +422,18 @@ test('attendanceRequired: expectedProf falls back to 1 for a prior absence with 
   assert.ok(s.outside[0].includes('Lab Tools last posted 1'))
 })
 
-test('attendanceRequired: a custom minScore (Course Settings) is posted instead of a hardcoded 1', () => {
+test('attendanceRequired: a custom minScore (Course Settings) is posted when mandatoryAttendanceScore is not set', () => {
   const s = plan({ present: false }, emptyCanvas(), null, {
     ids: { ...ids, attendanceRequired: true }, settings: { ...settings, minScore: 2 },
   })
   assert.deepEqual(s.ops[0], { target: 'prof', fields: { posted_grade: '2' } })
   assert.equal(s.score, 2)
+})
+
+test('attendanceRequired: a custom mandatoryAttendanceScore is posted independently of minScore', () => {
+  const s = plan({ present: false }, emptyCanvas(), null, {
+    ids: { ...ids, attendanceRequired: true }, settings: { ...settings, minScore: 2, mandatoryAttendanceScore: 3 },
+  })
+  assert.deepEqual(s.ops[0], { target: 'prof', fields: { posted_grade: '3' } })
+  assert.equal(s.score, 3)
 })

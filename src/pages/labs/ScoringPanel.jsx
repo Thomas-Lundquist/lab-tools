@@ -19,8 +19,9 @@ import { getEnrollments } from '../../api/enrollments.js'
 import { getModules } from '../../api/modules.js'
 import { getCourseSetup, getLabs, getTerms, saveTerm, deleteTerm } from '../../storage/setup.js'
 import { getRollups, recordPush, recordPushRevert } from '../../storage/rollups.js'
+import { getTermOverrides, setTermOverride, clearTermOverride } from '../../storage/termOverrides.js'
 import { mapLimit } from '../../utils/mapLimit.js'
-import { scoreGroup, scoreTermGroup, journalGapGroup, columnText, fmt, isProfessionalismAssignment, isScoreAssignment, gradeBreakdown, GRADE_LETTERS } from './scoring.js'
+import { scoreGroup, scoreTermGroup, applyTermOverrides, journalGapGroup, columnText, fmt, isProfessionalismAssignment, isScoreAssignment, gradeBreakdown, GRADE_LETTERS } from './scoring.js'
 import { planPush, groupStatus, planPushRevert, runPush, runPushRevert, postedAfterPush } from './rollupPush.js'
 
 // Scoring tab: a Term score is a flat average of every lab in the Term's
@@ -53,6 +54,7 @@ export default function ScoringPanel({ courseId, courseName, loadingCourse, acti
   const [termsEditorOpen, setTermsEditorOpen] = useState(terms.length === 0)
   const [courseSetup, setCourseSetup]   = useState(null)
   const [rollups, setRollups]           = useState({})
+  const [termOverrides, setTermOverrides] = useState({})
   const [loading, setLoading]           = useState(false)
   const [loadError, setLoadError]       = useState(null)
   const [reloadTick, setReloadTick]     = useState(0)
@@ -66,7 +68,7 @@ export default function ScoringPanel({ courseId, courseName, loadingCourse, acti
   useEffect(() => {
     if (!courseId) {
       setAssignments([]); setStudents([]); setSections([]); setSubmissionsByStudent({})
-      setModules([]); setEntries([]); setTerms([]); setCourseSetup(null); setRollups({})
+      setModules([]); setEntries([]); setTerms([]); setCourseSetup(null); setRollups({}); setTermOverrides({})
       return
     }
     let cancelled = false
@@ -75,7 +77,7 @@ export default function ScoringPanel({ courseId, courseName, loadingCourse, acti
     loadedVersion.current = dataVersion
     ;(async () => {
       try {
-        const [asns, secs, enrollments, mods, entryList, termList, setup, roll] = await Promise.all([
+        const [asns, secs, enrollments, mods, entryList, termList, setup, roll, overrides] = await Promise.all([
           getAssignments(courseId),
           getSections(courseId),
           getEnrollments(courseId),
@@ -84,6 +86,7 @@ export default function ScoringPanel({ courseId, courseName, loadingCourse, acti
           getTerms(courseId),
           getCourseSetup(courseId),
           getRollups(courseId),
+          getTermOverrides(courseId),
         ])
         // Submissions for the labs, the Unit/Term score assignments, and each
         // lab's paired journal (for the "journal graded, professionalism still
@@ -132,6 +135,7 @@ export default function ScoringPanel({ courseId, courseName, loadingCourse, acti
         setTerms(termList)
         setCourseSetup(setup)
         setRollups(roll)
+        setTermOverrides(overrides)
       } catch (err) {
         if (!cancelled) setLoadError(err.message)
       } finally {
@@ -218,7 +222,7 @@ export default function ScoringPanel({ courseId, courseName, loadingCourse, acti
   }
 
   const shared = {
-    students, sections, submissionsByStudent, rollups, setRollups, courseId, courseName,
+    students, sections, submissionsByStudent, rollups, setRollups, termOverrides, setTermOverrides, courseId, courseName,
     postToSis: courseSetup?.settings?.syncUnitTermToFocus, findAssignment,
     groupId: courseSetup?.professionalismGroupId ?? null,
     onAssignmentCreated: handleAssignmentCreated, refreshAssignment,
@@ -275,15 +279,16 @@ function statusText(st) {
   return `Out of date (${st.count})`
 }
 
-function RollupLevel({ level, groups, empty, students, submissionsByStudent, findAssignment, rollupSettings, headerAction, ...rest }) {
+function RollupLevel({ level, groups, empty, students, submissionsByStudent, findAssignment, rollupSettings, headerAction, termOverrides, ...rest }) {
   const [activeKey, setActiveKey] = useState(null)
 
   const computed = useMemo(() => groups.map(g => {
-    const results = scoreTermGroup(students, g.labs, submissionsByStudent, rollupSettings)
+    const raw = scoreTermGroup(students, g.labs, submissionsByStudent, rollupSettings)
+    const results = applyTermOverrides(students, raw, termOverrides?.[g.key])
     const target = findAssignment(g.title)
     const canvas = target ? Object.fromEntries(students.map(s => [s.userId, submissionsByStudent[s.userId]?.[target.id]]).filter(([, v]) => v)) : {}
     return { ...g, results, target, canvas, status: groupStatus({ exists: !!target, students, results, canvas }) }
-  }), [groups, students, submissionsByStudent, findAssignment, rollupSettings])
+  }), [groups, students, submissionsByStudent, findAssignment, rollupSettings, termOverrides])
 
   const active = computed.find(g => g.key === activeKey) ?? null
 
@@ -455,10 +460,11 @@ function compareRows(a, b, key, dir, target, submissionsByStudent) {
   return dir === 'asc' ? cmp : -cmp
 }
 
-function GroupDetail({ level, group, students, sections, submissionsByStudent, rollups, setRollups, courseId, courseName, postToSis, groupId, onAssignmentCreated, refreshAssignment }) {
+function GroupDetail({ level, group, students, sections, submissionsByStudent, rollups, setRollups, setTermOverrides, courseId, courseName, postToSis, groupId, onAssignmentCreated, refreshAssignment }) {
   const toast = useToast()
   const { requirePin } = usePinGate()
   const [sectionFilter, setSectionFilter] = useState('')
+  const [overriding, setOverriding] = useState(null) // { studentId, studentName, draft } | null
   // Click a column header to sort by it (last name by default, matching the
   // roster's own order); click again to reverse. `key` is 'name' | 'period' |
   // 'term' | 'canvas' | a lab id — Notes is free text, not sortable.
@@ -636,6 +642,38 @@ function GroupDetail({ level, group, students, sections, submissionsByStudent, r
     )
   }
 
+  // A manual score override is deliberate and consequential enough to
+  // re-confirm every time (forcePrompt), unlike every other control here —
+  // mirrors KitchenScorePanel.jsx's lab-level override.
+  function saveOverriding() {
+    const value = Number(overriding.draft)
+    if (!Number.isFinite(value)) return
+    const clamped = Math.min(4, Math.max(0, value))
+    const { studentId, studentName } = overriding
+    requirePin(
+      { action: 'override_term_score', summary: `Override ${studentName}'s ${level.toLowerCase()} score on "${title}" to ${clamped} in ${courseName}`, courseId, courseName },
+      async () => {
+        const next = await setTermOverride(courseId, group.key, studentId, clamped)
+        setTermOverrides(next)
+        setOverriding(null)
+      },
+      { forcePrompt: true },
+    )
+  }
+
+  function clearOverriding() {
+    const { studentId, studentName } = overriding
+    requirePin(
+      { action: 'clear_term_score_override', summary: `Clear ${studentName}'s ${level.toLowerCase()} score override on "${title}" in ${courseName}`, courseId, courseName },
+      async () => {
+        const next = await clearTermOverride(courseId, group.key, studentId)
+        setTermOverrides(next)
+        setOverriding(null)
+      },
+      { forcePrompt: true },
+    )
+  }
+
   const copyText = columnText(students, results, title, withHeader)
   async function handleCopy() {
     try {
@@ -756,7 +794,25 @@ function GroupDetail({ level, group, students, sections, submissionsByStudent, r
                 <tr key={student.userId} className="border-b border-[var(--color-border-subtle)] last:border-0">
                   <td className="px-3 py-2">{student.userName}</td>
                   <td className="px-3 py-2 whitespace-nowrap">{student.sectionName}</td>
-                  <td className="px-3 py-2 text-right font-semibold">{r.value == null ? '' : fmt(r.value)}</td>
+                  <td className="px-3 py-2 text-right">
+                    <div className="flex items-center justify-end gap-1">
+                      {r.overridden && (
+                        <span className="text-[0.65rem] text-[var(--color-text-muted)]" title={`Computed: ${r.computedValue == null ? '—' : fmt(r.computedValue)}`}>
+                          (would be {r.computedValue == null ? '—' : fmt(r.computedValue)})
+                        </span>
+                      )}
+                      <span className={`font-semibold ${r.overridden ? 'text-[var(--color-bauhaus-blue)]' : ''}`}>{r.value == null ? '' : fmt(r.value)}</span>
+                      <button
+                        type="button"
+                        onClick={() => setOverriding({ studentId: student.userId, studentName: student.userName, draft: String(r.value ?? '') })}
+                        title={r.overridden ? 'Change or clear this override' : `Manually override this ${level.toLowerCase()} score`}
+                        aria-label={r.overridden ? `Change ${student.userName}'s score override` : `Override ${student.userName}'s score`}
+                        className={`shrink-0 p-0.5 ${r.overridden ? 'text-[var(--color-bauhaus-blue)]' : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-body)]'}`}
+                      >
+                        <Pencil size={12} />
+                      </button>
+                    </div>
+                  </td>
                   <td className={`px-3 py-2 text-right ${differs && target ? 'text-[var(--color-warning)]' : 'text-[var(--color-text-muted)]'}`}>{shown}</td>
                   {group.labs.map(l => {
                     const sub = submissionsByStudent[student.userId]?.[l.id]
@@ -837,6 +893,35 @@ function GroupDetail({ level, group, students, sections, submissionsByStudent, r
             )}
           </div>
           {busy && progress && <p className="text-xs text-[var(--color-text-muted)] mt-2">{progress}</p>}
+        </Modal>
+      )}
+
+      {overriding && (
+        <Modal
+          title={`Override ${overriding.studentName}'s ${level.toLowerCase()} score`}
+          onClose={() => setOverriding(null)}
+          footer={<>
+            {rows.find(x => x.student.userId === overriding.studentId)?.r.overridden && (
+              <Button variant="danger" onClick={clearOverriding}>Clear override</Button>
+            )}
+            <Button variant="secondary" onClick={() => setOverriding(null)}>Cancel</Button>
+            <Button onClick={saveOverriding}>Save</Button>
+          </>}
+        >
+          <p className="text-xs text-[var(--color-text-muted)] mb-2">
+            Replaces the computed average with whatever you enter, for this {level.toLowerCase()} only. Confirmed with a PIN each time it&rsquo;s set or cleared, and stays until you clear it &mdash; it survives any later change to the labs behind it.
+          </p>
+          <input
+            type="number"
+            autoFocus
+            min={0}
+            max={4}
+            step="any"
+            value={overriding.draft}
+            onChange={e => setOverriding(o => ({ ...o, draft: e.target.value }))}
+            aria-label={`Override score for ${overriding.studentName}`}
+            className="w-full text-sm px-3 py-2 rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-bg-page)] text-[var(--color-text-body)]"
+          />
         </Modal>
       )}
     </div>

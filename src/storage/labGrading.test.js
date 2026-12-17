@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
   emptyState, isUnsavedDraft, periodStatus, sameSection, activeSection, deriveStudentScore, deriveSectionScores,
   toggleKitchenFlag, setKitchenExceeded, setKitchenComment, setClassComment, toggleStudentFlag, setStudentKitchen, setPresent, setStudentExceeded,
-  acceptCanvasScore, pickTeacherComment,
+  acceptCanvasScore, pickTeacherComment, setScoreOverride, clearScoreOverride,
 } from './labGrading.js'
 
 // A small section exercising every path: kitchen 1 has two minor flags
@@ -69,12 +69,26 @@ test('minScore does not affect a plain (non-attendanceRequired) absence', () => 
   assert.equal(deriveStudentScore(sampleSection(), 's2', 4, undefined, false, 2), 0)
 })
 
-test('attendanceRequired uses minScore, not a hardcoded 1, for the mandatory absence score', () => {
+test('attendanceRequired falls back to minScore, not a hardcoded 1, when mandatoryAttendanceScore is not given', () => {
   assert.equal(deriveStudentScore(sampleSection(), 's2', 4, undefined, true, 2), 2)
 })
 
 test('deriveSectionScores threads minScore through to every student', () => {
   assert.deepEqual(deriveSectionScores(sampleSection(), 4, undefined, false, 2), { s1: 2, s2: 0, s3: 4, s4: 4 })
+})
+
+// --- mandatoryAttendanceScore: a separate, tunable floor for attendanceRequired's absence score ---
+
+test('mandatoryAttendanceScore overrides minScore for an unexcused absence', () => {
+  assert.equal(deriveStudentScore(sampleSection(), 's2', 4, undefined, true, 1, 3), 3)
+})
+
+test('mandatoryAttendanceScore does not affect a present student\'s floor', () => {
+  assert.equal(deriveStudentScore(sampleSection(), 's1', 4, undefined, true, 1, 3), 1)
+})
+
+test('deriveSectionScores threads mandatoryAttendanceScore through independently of minScore', () => {
+  assert.deepEqual(deriveSectionScores(sampleSection(), 4, undefined, true, 2, 3), { s1: 2, s2: 3, s3: 4, s4: 4 })
 })
 
 test('exceeded kitchen flows through to the student', () => {
@@ -271,7 +285,7 @@ test('a pin is ignored once an individual flag is present (defends a sync-merge 
 test('acceptCanvasScore: a real score pins it and clears flags', () => {
   const section = { kitchens: {}, students: { s1: { kitchen: 2, flagIds: ['phone-out'], present: false, exceeded: true } } }
   const next = acceptCanvasScore(section, 's1', { score: 2.5, excused: false })
-  assert.deepEqual(next.students.s1, { kitchen: 2, flagIds: [], present: true, excused: false, exceeded: false, pinnedScore: 2.5 })
+  assert.deepEqual(next.students.s1, { kitchen: 2, flagIds: [], present: true, excused: false, exceeded: false, pinnedScore: 2.5, scoreOverride: null })
 })
 
 test('acceptCanvasScore: Canvas\'s own 0 reuses the absence convention, no pin', () => {
@@ -318,6 +332,46 @@ test('toggleStudentFlag, setStudentKitchen, setStudentExceeded, and setPresent e
   assert.equal(setStudentKitchen(pinned(), 's1', 2).students.s1.pinnedScore, null)
   assert.equal(setStudentExceeded(pinned(), 's1', true).students.s1.pinnedScore, null)
   assert.equal(setPresent(pinned(), 's1', false).students.s1.pinnedScore, null)
+})
+
+// --- scoreOverride: a teacher-typed score that wins over everything, and
+// persists until explicitly cleared (unlike pinnedScore above) ---
+
+test('a score override wins over absence, pinnedScore, and flags', () => {
+  const section = {
+    kitchens: { 1: { flagIds: ['equipment-on-unattended'], exceeded: false } },
+    students: { s1: { kitchen: 1, flagIds: ['phone-out'], present: false, pinnedScore: 1, scoreOverride: 3.5 } },
+  }
+  assert.equal(deriveStudentScore(section, 's1'), 3.5)
+})
+
+test('setScoreOverride / clearScoreOverride set and remove the field', () => {
+  const base = { kitchens: {}, students: { s1: { kitchen: 1, flagIds: [], present: true } } }
+  const overridden = setScoreOverride(base, 's1', 2)
+  assert.equal(overridden.students.s1.scoreOverride, 2)
+  assert.equal(deriveStudentScore(overridden, 's1'), 2)
+  assert.equal(clearScoreOverride(overridden, 's1').students.s1.scoreOverride, null)
+})
+
+test('sameSection treats a scoreOverride-only difference as a real change', () => {
+  const a = { kitchens: {}, students: { s1: { kitchen: null, flagIds: [], present: true } } }
+  const b = { kitchens: {}, students: { s1: { kitchen: null, flagIds: [], present: true, scoreOverride: 2 } } }
+  assert.equal(sameSection(a, b), false)
+})
+
+test('unlike pinnedScore, toggleStudentFlag/setStudentKitchen/setStudentExceeded/setPresent do NOT clear a score override', () => {
+  const overridden = () => ({ kitchens: {}, students: { s1: { kitchen: 1, flagIds: [], present: true, scoreOverride: 3 } } })
+  assert.equal(toggleStudentFlag(overridden(), 's1', 'phone-out').students.s1.scoreOverride, 3)
+  assert.equal(setStudentKitchen(overridden(), 's1', 2).students.s1.scoreOverride, 3)
+  assert.equal(setStudentExceeded(overridden(), 's1', true).students.s1.scoreOverride, 3)
+  assert.equal(setPresent(overridden(), 's1', false).students.s1.scoreOverride, 3)
+})
+
+test('acceptCanvasScore clears a score override in all three branches', () => {
+  const section = () => ({ kitchens: {}, students: { s1: { kitchen: 1, flagIds: [], present: true, scoreOverride: 3 } } })
+  assert.equal(acceptCanvasScore(section(), 's1', { score: 2.5, excused: false }).students.s1.scoreOverride, null)
+  assert.equal(acceptCanvasScore(section(), 's1', { score: 0, excused: false }).students.s1.scoreOverride, null)
+  assert.equal(acceptCanvasScore(section(), 's1', { score: null, excused: true }).students.s1.scoreOverride, null)
 })
 
 test('sameSection sees class and kitchen comment edits, ignoring blanks', () => {

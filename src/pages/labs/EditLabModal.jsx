@@ -209,7 +209,7 @@ export default function EditLabModal({ entry, assignment, assignments, modules, 
           <span>
             <span className="block text-[var(--color-text-body)]">Mandatory attendance (e.g. Lab Cleaning)</span>
             <span className="block text-xs text-[var(--color-text-muted)]">
-              An unexcused absence posts the lowest score (1) instead of 0, and counts in the rollup like any other grade. An excused absence is unaffected.
+              An unexcused absence posts the mandatory-attendance score (Course Settings) instead of 0, and counts in the rollup like any other grade. An excused absence is unaffected.
             </span>
           </span>
         </label>

@@ -26,6 +26,7 @@ export const DEFAULT_SETTINGS = {
   // is read once, to seed the global bank.
   maxScore: 4,                  // value a top (perfect) lab posts; caps only the top tier, lower tiers unchanged
   minScore: 1,                  // lowest grade a present student can post; must stay above 0, or a bad-but-present score reads as an absence (scoring.js)
+  mandatoryAttendanceScore: 1,  // score an unexcused absence posts on an attendanceRequired ("Lab Cleaning") lab; separate from minScore so the two can be tuned independently
   sendDeductionReasonsAsComment: false, // post a flag summary with each score
   zeroJournalWhenAbsent: true,
   journalDueOffsetDays: 1,      // Journal due date = lab date + this many days

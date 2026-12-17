@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { scoreStudent, scoreTermStudent, scoreGroup, scoreTermGroup, labInScope, journalGapCount, journalGradedGaps, scoreFromDeductions, isUnitScore, isProfessionalismAssignment, gradeLetter, gradeBreakdown, GRADE_LETTERS } from './scoring.js'
+import { scoreStudent, scoreTermStudent, scoreGroup, scoreTermGroup, applyTermOverrides, labInScope, journalGapCount, journalGradedGaps, scoreFromDeductions, isUnitScore, isProfessionalismAssignment, gradeLetter, gradeBreakdown, GRADE_LETTERS } from './scoring.js'
 
 // labs: array of { score, points? } — score is a number, null (blank/ungraded),
 // or 'EX' (excused). points defaults to 4 (the common case in the table).
@@ -268,6 +268,24 @@ test('scoreTermGroup keeps an out-of-scope lab out of the insufficient-evidence 
   const submissionsByStudent = { a: { l1: { score: 4, excused: false }, l2: { score: 0, excused: false } } }
   const [result] = scoreTermGroup(students, labs, submissionsByStudent, { thresholdMode: 'percent', thresholdValue: 50 })
   assert.equal(result.insufficientEvidence, true, '1 of 2 in-scope labs absent should cross a 50% threshold')
+})
+
+// --- applyTermOverrides: a teacher-typed Term score substituted in ahead of
+// push/display, leaving every other field (absent/notes/droppedCount) alone ---
+
+test('applyTermOverrides substitutes only the overridden student\'s value', () => {
+  const students = [{ userId: 'a' }, { userId: 'b' }]
+  const results = [{ value: 2, absent: 1, notes: ['note a'] }, { value: 3, absent: 0, notes: [] }]
+  const out = applyTermOverrides(students, results, { a: 3.6 })
+  assert.deepEqual(out[0], { value: 3.6, absent: 1, notes: ['note a'], computedValue: 2, overridden: true })
+  assert.equal(out[1], results[1], 'untouched student keeps the exact same result object')
+})
+
+test('applyTermOverrides is a no-op with no overrides for this term', () => {
+  const students = [{ userId: 'a' }]
+  const results = [{ value: 2 }]
+  assert.deepEqual(applyTermOverrides(students, results), results)
+  assert.deepEqual(applyTermOverrides(students, results, {}), results)
 })
 
 // --- gradeLetter/gradeBreakdown: GSD's 9-12 proficiency-based scale,

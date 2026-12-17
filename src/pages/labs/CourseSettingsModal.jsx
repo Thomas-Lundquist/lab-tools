@@ -120,6 +120,7 @@ export default function CourseSettingsModal({ courseId, courseName, setup, onSet
   // blocks the "6". So keep the raw text here and commit a clamped number on blur.
   const [maxScoreInput, setMaxScoreInput]       = useState(String(setup?.settings?.maxScore ?? 4))
   const [minScoreInput, setMinScoreInput]       = useState(String(setup?.settings?.minScore ?? 1))
+  const [mandatoryAttendanceScoreInput, setMandatoryAttendanceScoreInput] = useState(String(setup?.settings?.mandatoryAttendanceScore ?? 1))
 
   useEffect(() => {
     if (!courseId) return
@@ -150,6 +151,9 @@ export default function CourseSettingsModal({ courseId, courseName, setup, onSet
   useEffect(() => {
     setMinScoreInput(String(setup?.settings?.minScore ?? 1))
   }, [setup?.settings?.minScore])
+  useEffect(() => {
+    setMandatoryAttendanceScoreInput(String(setup?.settings?.mandatoryAttendanceScore ?? 1))
+  }, [setup?.settings?.mandatoryAttendanceScore])
 
   async function updateSettings(fieldPatch) {
     const updated = await saveCourseSettings(courseId, fieldPatch)
@@ -207,6 +211,17 @@ export default function CourseSettingsModal({ courseId, courseName, setup, onSet
     const clamped = Number.isFinite(n) ? Math.min(max, Math.max(0.1, n)) : 1
     updateSettings({ minScore: clamped })
     setMinScoreInput(String(clamped))
+  }
+
+  // Same clamp as minScore, and for the same reason: this posts as a real
+  // grade on an attendanceRequired lab, so it must stay above 0 (0 reads as
+  // an unresolved absence) and at or below the course's top score.
+  function commitMandatoryAttendanceScore() {
+    const max = setup?.settings?.maxScore ?? 4
+    const n = parseFloat(mandatoryAttendanceScoreInput)
+    const clamped = Number.isFinite(n) ? Math.min(max, Math.max(0.1, n)) : 1
+    updateSettings({ mandatoryAttendanceScore: clamped })
+    setMandatoryAttendanceScoreInput(String(clamped))
   }
 
   // Deletes each pairing's Canvas Professionalism assignment one at a time
@@ -474,6 +489,21 @@ export default function CourseSettingsModal({ courseId, courseName, setup, onSet
                   className="w-20 text-right"
                 />
               </label>
+              <label className="flex items-center justify-between gap-3 text-sm max-w-xs mt-2">
+                <span>Mandatory-attendance absence score</span>
+                <TextField
+                  type="text"
+                  inputMode="decimal"
+                  value={mandatoryAttendanceScoreInput}
+                  onChange={setMandatoryAttendanceScoreInput}
+                  onBlur={commitMandatoryAttendanceScore}
+                  aria-label="Score for an unexcused absence on a mandatory-attendance lab"
+                  className="w-20 text-right"
+                />
+              </label>
+              <p className="text-xs text-[var(--color-text-muted)] mt-1">
+                What an unexcused absence posts on a Mandatory attendance lab (e.g. Lab Cleaning) instead of 0 — separate from the minimum score above, so you can tune it on its own.
+              </p>
             </div>
 
             <div>

@@ -32,10 +32,15 @@
 //                     kitchens: { [kitchenNo]: { flagIds, exceeded, comment } },
 //                     students: { [studentId]: { kitchen, flagIds, present, excused,
 //                                               exceeded, comment, libraryComments,
-//                                               pinnedScore } } }
+//                                               pinnedScore, scoreOverride } } }
 // pinnedScore (number | null): set by acceptCanvasScore when a student's score is
 // adopted from Canvas instead of derived from flags — see deriveStudentScore and
 // DECISIONS.md, 2026-11-13.
+// scoreOverride (number | null): a teacher-typed score that bypasses flags,
+// attendance, and pinnedScore entirely — set/cleared from the Lab tab's score
+// badge. Unlike pinnedScore, it is never auto-cleared by a re-grading edit
+// (toggling a flag, moving a kitchen, flipping present/excused/exceeded); it
+// persists until the teacher explicitly clears it. See deriveStudentScore.
 
 import { kvGet, kvSet, kvRemove } from './kv.js'
 import { countKitchenSeverities, individualPenalty, FLAG_BY_ID } from '../config/labFlags.js'
@@ -194,7 +199,7 @@ export function sameSection(a, b) {
   const student = st => {
     const s = st ?? {}
     return JSON.stringify([s.kitchen ?? null, [...(s.flagIds ?? [])].sort(), s.present !== false, !!s.excused,
-      !!s.exceeded, (s.comment ?? '').trim(), s.libraryComments ?? [], s.pinnedScore ?? null])
+      !!s.exceeded, (s.comment ?? '').trim(), s.libraryComments ?? [], s.pinnedScore ?? null, s.scoreOverride ?? null])
   }
   if ((a.classComment ?? '').trim() !== (b.classComment ?? '').trim()) return false
   const kitchen = k => JSON.stringify([[...(k?.flagIds ?? [])].sort(), !!k?.exceeded, (k?.comment ?? '').trim()])
@@ -219,17 +224,22 @@ export function activeSection(state) {
 // to ABSENT_SCORE and never runs through studentScore. `flagsById` is the current
 // (teacher-editable) flag index, so a severity change recomputes old labs.
 // `attendanceRequired` is a lab-level setting (a "Lab Cleaning" lab): an
-// unexcused absence posts the lowest present score (minScore) instead of 0,
-// since this is the one lab where simply showing up is the whole grade. An
-// excused absence is unaffected — still the neutral 0 shown here (the real
-// Canvas "excused" write happens separately in commitPlan.js). `minScore` is
-// the course's configured lowest grade (Course Settings; default 1) — kept
-// above 0 there, so a present student's worst case is never mistaken for an
-// absence the way scoring.js's classifyLabs treats any posted 0.
-export function deriveStudentScore(section, studentId, maxScore = 4, flagsById = FLAG_BY_ID, attendanceRequired = false, minScore = 1) {
+// unexcused absence posts `mandatoryAttendanceScore` instead of 0, since this
+// is the one lab where simply showing up is the whole grade. An excused
+// absence is unaffected — still the neutral 0 shown here (the real Canvas
+// "excused" write happens separately in commitPlan.js). `mandatoryAttendanceScore`
+// is the course's configured score for this case (Course Settings; defaults
+// to `minScore`, kept above 0 so a present student's worst case — or this
+// absence score — is never mistaken for the absent 0 scoring.js's
+// classifyLabs looks for).
+export function deriveStudentScore(section, studentId, maxScore = 4, flagsById = FLAG_BY_ID, attendanceRequired = false, minScore = 1, mandatoryAttendanceScore = minScore) {
   const student = section?.students?.[studentId]
   if (!student) return null
-  if (student.present === false) return (attendanceRequired && !student.excused) ? minScore : ABSENT_SCORE
+  // A teacher-typed override wins over everything else — absence, pinnedScore,
+  // flags — it means "post this number," full stop. Unlike pinnedScore it is
+  // never cleared by a re-grading edit; only an explicit clearScoreOverride does.
+  if (student.scoreOverride != null) return student.scoreOverride
+  if (student.present === false) return (attendanceRequired && !student.excused) ? mandatoryAttendanceScore : ABSENT_SCORE
   // A pinned score (acceptCanvasScore) bypasses flag/kitchen derivation entirely —
   // but only while no flag has since been added, so a pin left stale by a
   // cross-device sync merge (DECISIONS.md, 2026-11-13) doesn't silently override
@@ -251,11 +261,12 @@ export function deriveStudentScore(section, studentId, maxScore = 4, flagsById =
 }
 
 // Every student's live score, keyed by studentId. maxScore, the flag index,
-// attendanceRequired, and minScore flow through to deriveStudentScore.
-export function deriveSectionScores(section, maxScore = 4, flagsById = FLAG_BY_ID, attendanceRequired = false, minScore = 1) {
+// attendanceRequired, minScore, and mandatoryAttendanceScore flow through to
+// deriveStudentScore.
+export function deriveSectionScores(section, maxScore = 4, flagsById = FLAG_BY_ID, attendanceRequired = false, minScore = 1, mandatoryAttendanceScore = minScore) {
   const out = {}
   for (const studentId of Object.keys(section?.students ?? {})) {
-    out[studentId] = deriveStudentScore(section, studentId, maxScore, flagsById, attendanceRequired, minScore)
+    out[studentId] = deriveStudentScore(section, studentId, maxScore, flagsById, attendanceRequired, minScore, mandatoryAttendanceScore)
   }
   return out
 }
@@ -321,6 +332,17 @@ export function setStudentExceeded(section, studentId, exceeded) {
   return withStudent(section, studentId, { exceeded, pinnedScore: null })
 }
 
+// A teacher-typed score that bypasses flags, attendance, and pinnedScore
+// (deriveStudentScore) until explicitly cleared — see the field note at the
+// top of this file for why it does NOT clear on the re-grading transforms above.
+export function setScoreOverride(section, studentId, value) {
+  return withStudent(section, studentId, { scoreOverride: value })
+}
+
+export function clearScoreOverride(section, studentId) {
+  return withStudent(section, studentId, { scoreOverride: null })
+}
+
 // Adopt Canvas's current submission state for a student as the authoritative
 // local value, instead of deriving a score from flags. Used when the Lab tab's
 // Canvas-mismatch badge is accepted — see DECISIONS.md, 2026-11-13, for why this
@@ -334,15 +356,15 @@ export function acceptCanvasScore(section, studentId, canvas) {
     // already use to mean "excused" elsewhere — excused alone would leave this
     // student on the present branch of canvasMismatch and the badge would never
     // clear (see KitchenScorePanel.jsx's acceptCanvas).
-    return withStudent(section, studentId, { present: false, excused: true, exceeded: false, pinnedScore: null })
+    return withStudent(section, studentId, { present: false, excused: true, exceeded: false, pinnedScore: null, scoreOverride: null })
   }
   if (canvas.score != null && Number(canvas.score) === 0) {
     // Canvas's own 0 already means absent in this system (ABSENT_SCORE) — no
     // pin needed, it's the same convention as every other absence.
-    return withStudent(section, studentId, { present: false, excused: false, exceeded: false, pinnedScore: null })
+    return withStudent(section, studentId, { present: false, excused: false, exceeded: false, pinnedScore: null, scoreOverride: null })
   }
   return withStudent(section, studentId, {
-    present: true, excused: false, exceeded: false, flagIds: [], pinnedScore: Number(canvas.score),
+    present: true, excused: false, exceeded: false, flagIds: [], pinnedScore: Number(canvas.score), scoreOverride: null,
   })
 }
 

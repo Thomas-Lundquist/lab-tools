@@ -228,6 +228,22 @@ export function scoreTermGroup(students, labs, submissionsByStudent, settings = 
   return students.map(s => scoreTermStudent(submissionsByStudent[s.userId] ?? {}, labs.filter(l => labInScope(l, s)), settings))
 }
 
+// Substitutes a teacher-typed override (storage/termOverrides.js) for a
+// student's computed value, leaving every other field (absent,
+// insufficientEvidence, droppedCount, notes) untouched — so the "why" Callouts
+// elsewhere in the Scoring tab stay accurate even when `.value` is overridden.
+// Every consumer of scoreTermGroup's output (display, groupStatus, planPush,
+// gradeBreakdown, columnText) reads this result instead, so none of them need
+// to know overrides exist.
+// students/results: same order, scoreTermGroup's own shape.
+// overridesForTerm: { [studentId]: number } | undefined (one Term's slice of termOverrides.js)
+export function applyTermOverrides(students, results, overridesForTerm = {}) {
+  return results.map((r, i) => {
+    const ov = overridesForTerm[students[i]?.userId]
+    return ov != null ? { ...r, value: ov, computedValue: r.value, overridden: true } : r
+  })
+}
+
 // A lab's paired journal already has a real grade while its professionalism
 // score is still blank — a sign grading was simply never finished for this
 // student that day, not that nothing happened. profSub/journalSub are each

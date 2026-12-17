@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react'
-import { Loader, AlertTriangle, ChevronRight, ChevronDown, Flag, Maximize2, Plus, Undo2, XCircle, X, Monitor } from 'lucide-react'
+import { Loader, AlertTriangle, ChevronRight, ChevronDown, Flag, Maximize2, Plus, Undo2, XCircle, X, Monitor, Pencil } from 'lucide-react'
 import Card from '../../components/Card.jsx'
 import Button from '../../components/Button.jsx'
 import Select from '../../components/Select.jsx'
@@ -22,7 +22,7 @@ import {
   getLabGrading, getAllLabGrading, saveDraft, commitLabGrading, discardDraft, isUnsavedDraft, revertLabGrading, periodStatus, sameSection,
   deriveSectionScores, emptySection, activeSection,
   toggleKitchenFlag, setKitchenExceeded, setKitchenComment, setClassComment, toggleStudentFlag, setStudentKitchen, setPresent, setStudentComment, setStudentExceeded, toggleStudentLibraryComment,
-  acceptCanvasScore, pickTeacherComment,
+  acceptCanvasScore, pickTeacherComment, setScoreOverride, clearScoreOverride,
 } from '../../storage/labGrading.js'
 import { seedStandingKitchens, newestFirst, todaysLab, labDateFor, localToday, MAX_PER_KITCHEN } from '../../storage/kitchens.js'
 import { uncommittedPeriods } from './periodStatus.js'
@@ -265,6 +265,25 @@ export default function KitchenScorePanel({
     applySection(s => setStudentKitchen(s, studentId, kitchen))
   }, [applySection])
 
+  // A manual score override is deliberate and consequential enough to re-confirm
+  // every time (forcePrompt), unlike every other grading edit on this screen —
+  // see DECISIONS.md and the plan behind this feature.
+  const onOverrideScore = useCallback((studentId, studentName, value) => {
+    requirePin(
+      { action: 'override_lab_score', summary: `Override ${studentName}'s score on "${entry?.name}" to ${value} in ${courseName}`, courseId, courseName },
+      () => applySection(s => setScoreOverride(s, studentId, value)),
+      { forcePrompt: true },
+    )
+  }, [applySection, requirePin, entry, courseId, courseName])
+
+  const onClearOverride = useCallback((studentId, studentName) => {
+    requirePin(
+      { action: 'clear_lab_score_override', summary: `Clear ${studentName}'s score override on "${entry?.name}" in ${courseName}`, courseId, courseName },
+      () => applySection(s => clearScoreOverride(s, studentId)),
+      { forcePrompt: true },
+    )
+  }, [applySection, requirePin, entry, courseId, courseName])
+
   // Throws away this device's unsaved edits and rebuilds the screen from the
   // last committed set (or, if never committed, Canvas's present/absent/excused).
   async function discardDraftNow() {
@@ -310,6 +329,7 @@ export default function KitchenScorePanel({
       commentsOn: !!courseSetup?.settings?.sendDeductionReasonsAsComment,
       maxScore: courseSetup?.settings?.maxScore ?? 4,
       minScore: courseSetup?.settings?.minScore ?? 1,
+      mandatoryAttendanceScore: courseSetup?.settings?.mandatoryAttendanceScore ?? courseSetup?.settings?.minScore ?? 1,
       zeroJournalWhenAbsent: courseSetup?.settings?.zeroJournalWhenAbsent ?? true,
     }
   }
@@ -619,7 +639,8 @@ export default function KitchenScorePanel({
 
   const maxScore = courseSetup?.settings?.maxScore ?? 4
   const minScore = courseSetup?.settings?.minScore ?? 1
-  const scores = deriveSectionScores(section, maxScore, byId, !!entry.attendanceRequired, minScore)
+  const mandatoryAttendanceScore = courseSetup?.settings?.mandatoryAttendanceScore ?? minScore
+  const scores = deriveSectionScores(section, maxScore, byId, !!entry.attendanceRequired, minScore, mandatoryAttendanceScore)
   const kitchenTone = id => (byId[id]?.severity === 'critical' ? 'critical' : 'minor')
   const presentUnassigned = roster.filter(s => {
     const st = section.students[s.userId]
@@ -849,7 +870,8 @@ export default function KitchenScorePanel({
                       <StudentRow key={s.userId} student={s} section={section} score={scores[s.userId]} canvas={profState[s.userId]}
                         fullKey={fullKey} homeKitchen={standing?.students?.[s.userId] ?? null}
                         kitchenCount={kitchenCount} commentLibrary={commentLibrary} maxScore={maxScore} teacherUserId={teacherUserId}
-                        flagsById={byId} individualFlags={individualFlagOptions} onApply={applySection} onAssignKitchen={assignKitchen} />
+                        flagsById={byId} individualFlags={individualFlagOptions} onApply={applySection} onAssignKitchen={assignKitchen}
+                        onOverrideScore={onOverrideScore} onClearOverride={onClearOverride} />
                     ))}
                   </div>
                 </div>
@@ -868,7 +890,8 @@ export default function KitchenScorePanel({
                   <StudentRow key={s.userId} student={s} section={section} score={scores[s.userId]} canvas={profState[s.userId]}
                     fullKey={fullKey} homeKitchen={standing?.students?.[s.userId] ?? null}
                     kitchenCount={kitchenCount} commentLibrary={commentLibrary} maxScore={maxScore}
-                    flagsById={byId} individualFlags={individualFlagOptions} onApply={applySection} onAssignKitchen={assignKitchen} />
+                    flagsById={byId} individualFlags={individualFlagOptions} onApply={applySection} onAssignKitchen={assignKitchen}
+                    onOverrideScore={onOverrideScore} onClearOverride={onClearOverride} />
                 ))}
               </div>
             </Card>
@@ -979,9 +1002,10 @@ export default function KitchenScorePanel({
 // badge only ever showed the locally-derived score, which for an untouched
 // period defaults to a clean kitchen — not what Canvas actually has.
 // `score` is already the fully-derived expected value (deriveStudentScore) —
-// 0 for a plain absence, the course's minScore for an unexcused absence on a
-// Lab Cleaning lab — so both present and (non-excused) absent compare Canvas
-// against it the same way. Only excused is special: it has no numeric score.
+// 0 for a plain absence, the course's mandatoryAttendanceScore for an
+// unexcused absence on a Lab Cleaning lab — so both present and (non-excused)
+// absent compare Canvas against it the same way. Only excused is special: it
+// has no numeric score.
 function canvasMismatch(st, score, canvas) {
   if (!canvas || (!canvas.excused && canvas.score == null)) return null
   const excused = st.present === false && st.excused
@@ -991,9 +1015,10 @@ function canvasMismatch(st, score, canvas) {
   return matches ? null : (canvas.excused ? 'Excused' : String(canvas.score))
 }
 
-function StudentRowBase({ student, section, score, canvas, fullKey = '', homeKitchen = null, kitchenCount, commentLibrary = [], maxScore = 4, teacherUserId = null, flagsById = FLAG_BY_ID, individualFlags = [], onApply, onAssignKitchen }) {
+function StudentRowBase({ student, section, score, canvas, fullKey = '', homeKitchen = null, kitchenCount, commentLibrary = [], maxScore = 4, teacherUserId = null, flagsById = FLAG_BY_ID, individualFlags = [], onApply, onAssignKitchen, onOverrideScore, onClearOverride }) {
   const st = section.students[student.userId] ?? { kitchen: null, flagIds: [], present: true, excused: false }
   const absent = st.present === false
+  const overridden = st.scoreOverride != null
   const mismatch = canvasMismatch(st, score, canvas)
   // Moved out of their home kitchen (Course Settings) for this lab: shown as
   // Visiting here and on the Kitchen Rotation board.
@@ -1017,6 +1042,23 @@ function StudentRowBase({ student, section, score, canvas, fullKey = '', homeKit
   const [open, setOpen] = useState(false)
   const [commentOpen, setCommentOpen] = useState(false)   // big write modal (Apple Pencil / large screen)
   const [libraryOpen, setLibraryOpen] = useState(false)   // comment-library picker modal
+  const [overrideOpen, setOverrideOpen] = useState(false) // manual score override modal
+  const [overrideDraft, setOverrideDraft] = useState('')
+
+  function openOverride() {
+    setOverrideDraft(String(st.scoreOverride ?? score ?? ''))
+    setOverrideOpen(true)
+  }
+  function saveOverride() {
+    const value = Number(overrideDraft)
+    if (!Number.isFinite(value)) return
+    onOverrideScore(student.userId, student.userName, Math.min(maxScore, Math.max(0, value)))
+    setOverrideOpen(false)
+  }
+  function clearOverride() {
+    onClearOverride(student.userId, student.userName)
+    setOverrideOpen(false)
+  }
 
   // Library chips shared by the "+" picker and the enlarge modal. Toggles attach
   // or remove a saved comment on this student.
@@ -1051,9 +1093,18 @@ function StudentRowBase({ student, section, score, canvas, fullKey = '', homeKit
           {student.userName}
           {visiting && <span className="block text-[0.65rem] font-semibold uppercase tracking-wide text-[var(--color-bauhaus-blue)]">Visiting</span>}
         </span>
-        <span className={`inline-flex items-center justify-center w-10 h-7 shrink-0 rounded-[var(--radius-control)] text-sm font-bold border-2 border-[var(--color-border-strong)] ${
-          absent ? 'text-[var(--color-text-muted)]' : 'text-[var(--color-text-body)]'
-        }`}>{score}</span>
+        <span className={`inline-flex items-center justify-center w-10 h-7 shrink-0 rounded-[var(--radius-control)] text-sm font-bold ${
+          overridden ? 'border-2 border-dashed border-[var(--color-bauhaus-blue)]' : 'border-2 border-[var(--color-border-strong)]'
+        } ${absent ? 'text-[var(--color-text-muted)]' : 'text-[var(--color-text-body)]'}`} title={overridden ? 'Manually overridden' : undefined}>{score}</span>
+        <button
+          type="button"
+          onClick={openOverride}
+          title={overridden ? `Manually overridden to ${st.scoreOverride}. Click to change or clear it.` : "Manually override this student's score"}
+          aria-label={overridden ? `Change ${student.userName}'s score override` : `Override ${student.userName}'s score`}
+          className={`shrink-0 p-1 ${overridden ? 'text-[var(--color-bauhaus-blue)]' : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-body)]'}`}
+        >
+          <Pencil size={14} />
+        </button>
         {mismatch && (
           <button
             type="button"
@@ -1182,6 +1233,32 @@ function StudentRowBase({ student, section, score, canvas, fullKey = '', homeKit
           {libraryChips}
         </Modal>
       )}
+      {overrideOpen && (
+        <Modal
+          title={`Override ${student.userName}'s score`}
+          onClose={() => setOverrideOpen(false)}
+          footer={<>
+            {overridden && <Button variant="danger" onClick={clearOverride}>Clear override</Button>}
+            <Button variant="secondary" onClick={() => setOverrideOpen(false)}>Cancel</Button>
+            <Button onClick={saveOverride}>Save</Button>
+          </>}
+        >
+          <p className="text-xs text-[var(--color-text-muted)] mb-2">
+            Replaces the flag-derived score ({score}) with whatever you enter here, on this lab only. Confirmed with a PIN each time it's set or cleared, and stays until you clear it — editing flags, kitchen, or attendance afterward won't touch it.
+          </p>
+          <input
+            type="number"
+            autoFocus
+            min={0}
+            max={maxScore}
+            step="any"
+            value={overrideDraft}
+            onChange={e => setOverrideDraft(e.target.value)}
+            aria-label={`Override score for ${student.userName}`}
+            className="w-full text-sm px-3 py-2 rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-bg-page)] text-[var(--color-text-body)]"
+          />
+        </Modal>
+      )}
     </div>
   )
 }
@@ -1204,6 +1281,8 @@ function studentRowEqual(prev, next) {
     && prev.individualFlags === next.individualFlags
     && prev.onApply === next.onApply
     && prev.onAssignKitchen === next.onAssignKitchen
+    && prev.onOverrideScore === next.onOverrideScore
+    && prev.onClearOverride === next.onClearOverride
     && prev.section.students[prev.student.userId] === next.section.students[next.student.userId]
 }
 const StudentRow = memo(StudentRowBase, studentRowEqual)

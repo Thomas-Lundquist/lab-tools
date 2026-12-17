@@ -57,7 +57,7 @@ test('deepEqual ignores key order, respects array order', () => {
 // --- which keys sync ---
 
 test('synced keys: preferences, setup, per-lab grading; never PIN, log, or bookkeeping', () => {
-  for (const k of ['preferences', 'setup', 'labGrading/lab_1']) assert.ok(isSyncedKey(k), k)
+  for (const k of ['preferences', 'setup', 'labGrading/lab_1', 'termOverrides/course_1']) assert.ok(isSyncedKey(k), k)
   for (const k of ['security', 'auditLog', 'meta', 'labGrading', 'sync:dirty', 'sync:base:setup', 'cpt_theme']) {
     assert.ok(!isSyncedKey(k), k)
   }
